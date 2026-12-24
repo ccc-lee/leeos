@@ -39,6 +39,8 @@ structure Mem where
   frames : Frames
   pt : TreeMap Nat Nat
 
+instance : Inhabited Mem := ⟨⟨Frames.init 0 0, TreeMap.empty⟩⟩
+
 def Mem.rd (m : Mem) (a : Nat) : Nat := m.pt.getD a 0
 
 /-- Carries out a page-table change: zero the fresh frames, store the

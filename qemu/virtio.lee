@@ -1,0 +1,63 @@
+-- The virtio block driver (src/Leeos/Virtio.lee): find the device, set up
+-- its queue, read sectors, write one and read it back.
+-- before: mkdir -p build/qemu && rm -f build/qemu/virtio.img && dd if=/dev/zero of=build/qemu/virtio.img bs=512 count=16 2> /dev/null
+-- before: for i in 0 1 2 3 4 5 6 7; do printf "sector $i" | dd of=build/qemu/virtio.img bs=512 seek=$i conv=notrunc 2> /dev/null; done
+-- qemu: -global virtio-mmio.force-legacy=false -drive file=build/qemu/virtio.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+-- expect: virtio-blk at 0x10001000, 16 sectors
+-- expect: sector 3: sector 3
+-- expect: sector 7: sector 7
+-- expect: sector 5 after write: written by leeos
+-- expect: two sectors: sector 0|sector 1
+import Leeos.Kernel
+import Leeos.Virtio
+
+open Leeos Leeos.Kernel Leeos.Virtio
+
+def hex (n : Nat) : String := "0x" ++ String.mk (Nat.toDigits 16 n)
+
+@[trusted]
+partial def str (a : Nat) : IO String := do
+  let b ← Raw.load8 a
+  if b == 0 then pure "" else pure (String.singleton (Char.ofNat b) ++ (← str (a + 1)))
+
+@[trusted]
+def putStr (a : Nat) (s : String) : IO Unit := do
+  let mut i := 0
+  for c in s.toList do
+    Raw.store8 (a + i) c.val
+    i := i + 1
+  Raw.store8 (a + i) 0
+
+def need {α : Type} [Inhabited α] (o : Option α) (msg : String) : IO α :=
+  match o with
+  | some x => pure x
+  | none => do
+    IO.println msg
+    IO.exit 1
+    pure default
+
+@[trusted]
+def main : IO Unit := do
+  let k ← boot 100000
+  let base ← need (← find slots) "no virtio-blk"
+  let (ring, m) ← need (← k.mem.allocPage) "no memory"
+  let (buf, _) ← need (← m.allocPage) "no memory"
+  let b ← need (← init base (ring * 4096)) "init failed"
+  IO.println s!"virtio-blk at {hex base}, {b.sectors} sectors"
+  let a := buf * 4096
+  let b ← need (← b.rw false 3 a 512) "read failed"
+  let s3 ← str a
+  IO.println s!"sector 3: {s3}"
+  let b ← need (← b.rw false 7 a 512) "read failed"
+  let s7 ← str a
+  IO.println s!"sector 7: {s7}"
+  putStr a "written by leeos"
+  let b ← need (← b.rw true 5 a 512) "write failed"
+  let _ ← Machine.zero (UInt64.ofNat a) 512
+  let b ← need (← b.rw false 5 a 512) "read failed"
+  let s5 ← str a
+  IO.println s!"sector 5 after write: {s5}"
+  let _ ← need (← b.rw false 0 a 1024) "read failed"
+  let s0 ← str a
+  let s1 ← str (a + 512)
+  IO.println s!"two sectors: {s0}|{s1}"

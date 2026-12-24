@@ -1,0 +1,163 @@
+/-! A virtio block device driver (virtio-mmio version 2, as QEMU `virt`
+gives it with `-global virtio-mmio.force-legacy=false`), polled: one
+request at a time, three descriptors (header, data, status), then wait
+for the used ring to move. The ring layout and the request encoding are
+pure functions; `Blk.rw` carries them out. -/
+import Std.Raw
+import Leeos.Machine
+
+namespace Leeos.Virtio
+
+def magic : Nat := 1953655158   -- "virt"
+
+/-- Register offsets (virtio 1.x, MMIO transport, §4.2.2). -/
+def rMagic : Nat := 0
+def rVersion : Nat := 4
+def rDeviceId : Nat := 8
+def rDevFeatures : Nat := 16
+def rDevFeaturesSel : Nat := 20
+def rDrvFeatures : Nat := 32
+def rDrvFeaturesSel : Nat := 36
+def rQueueSel : Nat := 48
+def rQueueNumMax : Nat := 52
+def rQueueNum : Nat := 56
+def rQueueReady : Nat := 68
+def rQueueNotify : Nat := 80
+def rIntStatus : Nat := 96
+def rIntAck : Nat := 100
+def rStatus : Nat := 112
+def rDescLo : Nat := 128
+def rDescHi : Nat := 132
+def rAvailLo : Nat := 144
+def rAvailHi : Nat := 148
+def rUsedLo : Nat := 160
+def rUsedHi : Nat := 164
+def rConfig : Nat := 256
+
+/-- Device status bits. -/
+def sAck : Nat := 1
+def sDriver : Nat := 2
+def sDriverOk : Nat := 4
+def sFeaturesOk : Nat := 8
+
+/-- The queue size the driver uses. -/
+def qsize : Nat := 8
+
+/-- The ring page: descriptors at 0, the available ring at 256, the used
+ring at 2048, the request header at 3072 and the status byte at 3088. -/
+def offAvail : Nat := 256
+def offUsed : Nat := 2048
+def offHeader : Nat := 3072
+def offStatus : Nat := 3088
+
+/-- Descriptor flags. -/
+def dNext : Nat := 1
+def dWrite : Nat := 2
+
+/-- A descriptor as two 64-bit words: the address, then length, flags and
+next (little-endian 32, 16, 16 bits). -/
+def desc (addr len flags next : Nat) : Nat × Nat := (addr, len + flags * 4294967296 + next * 281474976710656)
+
+/-- The three descriptors of a request on the ring page at `ring`: the
+header (read by the device), `n` data bytes at `buf` (written by the
+device for a read), the status byte (written). -/
+def request (ring buf n : Nat) (write : Bool) : List (Nat × Nat) :=
+  [desc (ring + offHeader) 16 dNext 1, desc buf n (dNext + (if write then 0 else dWrite)) 2,
+   desc (ring + offStatus) 1 dWrite 0]
+
+/-- The request header: type (0 read, 1 write), reserved, sector. -/
+def header (write : Bool) (sector : Nat) : Nat × Nat := (if write then 1 else 0, sector)
+
+/-! ## The driver -/
+
+/-- A device found at `base`, its ring page at `ring`, and the used
+index seen last. -/
+structure Blk where
+  base : Nat
+  ring : Nat
+  used : Nat
+  /-- Capacity in 512-byte sectors. -/
+  sectors : Nat
+  deriving Inhabited
+
+@[trusted]
+def reg (base off : Nat) : IO Nat := do pure (← Machine.load32 (UInt64.ofNat (base + off))).toNat
+
+@[trusted]
+def setReg (base off v : Nat) : IO Unit := do
+  let _ ← Machine.store32 (UInt64.ofNat (base + off)) (UInt64.ofNat v)
+  pure ()
+
+/-- The virtio-mmio slots of QEMU `virt`: 0x10001000, … 0x10008000. -/
+def slots : List Nat := (List.range 8).map (fun i => 268439552 + 4096 * i)
+
+/-- The first slot holding a block device (device id 2). -/
+def find : List Nat → IO (Option Nat)
+  | [] => pure none
+  | b :: bs => do
+    if (← reg b rMagic) == magic && (← reg b rVersion) == 2 && (← reg b rDeviceId) == 2 then pure (some b)
+    else find bs
+
+/-- Initializes the device at `base` with its ring on the zeroed page at
+`ring` (virtio 1.x §3.1.1): accept only VIRTIO_F_VERSION_1. -/
+@[trusted]
+def init (base ring : Nat) : IO (Option Blk) := do
+  setReg base rStatus 0
+  setReg base rStatus sAck
+  setReg base rStatus (sAck + sDriver)
+  setReg base rDrvFeaturesSel 1
+  setReg base rDrvFeatures 1
+  setReg base rDrvFeaturesSel 0
+  setReg base rDrvFeatures 0
+  setReg base rStatus (sAck + sDriver + sFeaturesOk)
+  if (← reg base rStatus) / sFeaturesOk % 2 != 1 then return none
+  setReg base rQueueSel 0
+  if (← reg base rQueueNumMax) < qsize then return none
+  setReg base rQueueNum qsize
+  setReg base rDescLo ring
+  setReg base rDescHi 0
+  setReg base rAvailLo (ring + offAvail)
+  setReg base rAvailHi 0
+  setReg base rUsedLo (ring + offUsed)
+  setReg base rUsedHi 0
+  setReg base rQueueReady 1
+  setReg base rStatus (sAck + sDriver + sFeaturesOk + sDriverOk)
+  let lo ← reg base rConfig
+  let hi ← reg base (rConfig + 4)
+  return some ⟨base, ring, 0, lo + hi * 4294967296⟩
+
+/-- Waits for the used ring's index to pass `seen` (fuel: polls). -/
+@[trusted]
+def poll (ring seen : Nat) : Nat → IO Bool
+  | 0 => pure false
+  | n + 1 => do
+    if (← Machine.load16 (UInt64.ofNat (ring + offUsed + 2))).toNat != seen % 65536 then pure true
+    else poll ring seen n
+
+/-- Reads (or writes) `n` bytes (a multiple of 512) at `sector` into
+(from) physical address `buf`. -/
+@[trusted]
+def Blk.rw (b : Blk) (write : Bool) (sector buf n : Nat) : IO (Option Blk) := do
+  let (t, s) := header write sector
+  Raw.store64 (b.ring + offHeader) t
+  Raw.store64 (b.ring + offHeader + 8) s
+  Raw.store8 (b.ring + offStatus) 255
+  let ds := request b.ring buf n write
+  for (i, (w0, w1)) in (List.range 3).zip ds do
+    Raw.store64 (b.ring + 16 * i) w0
+    Raw.store64 (b.ring + 16 * i + 8) w1
+  -- avail.ring[idx % qsize] := 0, then idx + 1
+  let idx := b.used
+  let _ ← Machine.store16 (UInt64.ofNat (b.ring + offAvail + 4 + 2 * (idx % qsize))) 0
+  let _ ← Machine.fence
+  let _ ← Machine.store16 (UInt64.ofNat (b.ring + offAvail + 2)) (UInt64.ofNat ((idx + 1) % 65536))
+  let _ ← Machine.fence
+  setReg b.base rQueueNotify 0
+  let done ← poll b.ring idx 100000000
+  let _ ← Machine.fence
+  -- acknowledge the interrupt the device raised (it is not enabled in the CPU)
+  setReg b.base rIntAck (← reg b.base rIntStatus)
+  if done && (← Raw.load8 (b.ring + offStatus)) == 0 then return some { b with used := idx + 1 }
+  else return none
+
+end Leeos.Virtio

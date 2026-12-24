@@ -58,3 +58,20 @@ opaque copy (dst src n : UInt64) : IO UInt64
 opaque fenceI : IO UInt64
 
 end Leeos.Machine
+
+namespace Leeos.Machine
+
+/-- Volatile 32- and 16-bit loads and stores (device registers, rings). -/
+@[extern_c "leeos_load32"]
+opaque load32 (a : UInt64) : IO UInt64
+
+@[extern_c "leeos_store32"]
+opaque store32 (a v : UInt64) : IO UInt64
+
+@[extern_c "leeos_load16"]
+opaque load16 (a : UInt64) : IO UInt64
+
+@[extern_c "leeos_store16"]
+opaque store16 (a v : UInt64) : IO UInt64
+
+end Leeos.Machine

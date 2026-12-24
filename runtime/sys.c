@@ -128,3 +128,11 @@ uint64_t leeos_fence_i(void) {
 
 /* The programs linked into the kernel image (tools/embed.sh); none by default. */
 __attribute__((weak)) uint64_t leeos_progs(void) { return 0; }
+
+/* 16- and 32-bit volatile accesses (Std.Raw has 8 and 64): virtio-mmio
+   registers must be read and written 32 bits at a time, its rings have
+   16-bit fields. */
+uint64_t leeos_load32(uint64_t a) { return *(volatile uint32_t *)a; }
+uint64_t leeos_store32(uint64_t a, uint64_t v) { *(volatile uint32_t *)a = (uint32_t)v; return 0; }
+uint64_t leeos_load16(uint64_t a) { return *(volatile uint16_t *)a; }
+uint64_t leeos_store16(uint64_t a, uint64_t v) { *(volatile uint16_t *)a = (uint16_t)v; return 0; }

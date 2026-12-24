@@ -13,3 +13,7 @@ repository，目前以 workaround 處理，Lee 改好後再移除。多數屬於
 | 6 | `if c then pure none else` 換行後接 `match` 會報 `expected a statement after do` | 把後半段抽成獨立函式 |
 | 7 | 使用者程式的 runtime：`lee build` 能為非 `virt` 的裸機環境（例如 leeos 的使用者模式，只有 `ecall`）連結，不必借用 `--target riscv64-virt` 再換掉它的 runtime | `tools/ucc.sh` 換掉 `runtime/virt` 為 `user/runtime` |
 | 8 | `s!"… {← e} …"`：插值裡不能用 `←`（Lean 可以） | 先 `let x ← e` |
+| 9 | `Std.Raw` 加上 16 與 32 位元的 volatile 存取（virtio-mmio 的暫存器必須 32 位元存取，ring 有 16 位元欄位） | `runtime/sys.c` 的 `leeos_load32`／`store32`／`load16`／`store16`（`@[extern_c]`） |
+| 10 | `let some x ← e \| alt`（Lean 的模式 `let`） | `need : Option α → String → IO α` |
+| 11 | `IO.exit` 的型別是 `IO Unit`，不能用在要 `IO α` 的地方（Lean 是 `IO α`） | 後面接 `pure default`，需要 `Inhabited` |
+| 12 | 二進位檔案的讀寫（`IO.FS.readBinFile`／`writeBinFile` 與 `ByteArray`）：`readFile` 只收 UTF-8，`mkfs` 讀不了 ELF | `mkfs` 經 `od` 讀位元組、輸出十六進位再以 `xxd -r -p` 轉成映像檔 |
