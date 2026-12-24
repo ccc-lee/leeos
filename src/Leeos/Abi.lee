@@ -9,9 +9,14 @@ def getpid : Nat := 3     -- getpid() → pid
 def yield : Nat := 4      -- yield()
 def write : Nat := 5      -- write(fd, buf, n) → n
 def sbrk : Nat := 6       -- sbrk(inc) → the old end of the heap
-def read : Nat := 7       -- read(fd, buf, n) → bytes read
-def spawn : Nat := 8      -- spawn(name, len) → pid of the child running program `name`
+def read : Nat := 7       -- read(fd, buf, n) → bytes read (fd 0: the console, up to a line)
+def spawn : Nat := 8      -- spawn(cmd, len) → pid of a child running the program named by cmd's first word, its words as arguments
 def wait : Nat := 9       -- wait(codeptr) → pid of an exited child (its code stored at codeptr if ≠ 0)
+def openF : Nat := 10     -- open(name, len) → file descriptor (3, 4, …)
+def closeF : Nat := 11    -- close(fd)
+def fsize : Nat := 12     -- fsize(fd) → size in bytes
+def halt : Nat := 14      -- halt(code): stops the machine
+def dirent : Nat := 13    -- dirent(i, buf, len) → size of file i (its name stored at buf, NUL-ended), err past the end
 
 def err : Nat := 18446744073709551615
 

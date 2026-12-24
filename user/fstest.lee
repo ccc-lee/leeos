@@ -1,0 +1,18 @@
+-- Runs ls and cat from the disk with arguments, and waits for each.
+import Leeos.User
+
+open Leeos
+
+def run (cmd : String) : IO Unit := do
+  match ← User.spawn cmd with
+  | none => IO.println s!"fstest: cannot run {cmd}"
+  | some _ =>
+    match ← User.wait with
+    | some (_, code) => IO.println s!"fstest: {cmd}: exit {code}"
+    | none => IO.println "fstest: wait failed"
+
+def main : IO Unit := do
+  run "ls"
+  run "cat readme.txt"
+  run "cat nosuch"
+  run "nosuch"

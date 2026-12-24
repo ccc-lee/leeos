@@ -1,0 +1,29 @@
+-- Leeos.Fs: an image made by `image` reads back: the superblock, the
+-- directory entries, and each file's bytes at its sectors.
+-- expect: super: 3 files, data at 9, 12 sectors
+-- expect: a.txt at 9, 5 bytes: hello
+-- expect: big at 10, 600 bytes: ok
+-- expect: empty at 12, 0 bytes: 
+-- expect: find big: true, find nope: false
+-- expect: size ok: true
+import Leeos.Fs
+
+open Leeos
+
+def main : IO Unit := do
+  let big := (List.range 600).map (· % 251)
+  let img := (Fs.image [("a.txt", "hello".toList.map Char.val), ("big", big), ("empty", [])]).toArray
+  let b := fun i => img.getD i 0
+  match Fs.parseSuper b with
+  | none => IO.println "no superblock"
+  | some s =>
+    IO.println s!"super: {s.nfiles} files, data at {s.dataStart}, {s.total} sectors"
+    let dir := Fs.parseDir (fun i => b (s.dirStart * 512 + i)) s.nfiles
+    for e in dir do
+      let bytes := (List.range e.size).map (fun i => b (e.start * 512 + i))
+      let shown := if e.name == "big" then (if bytes == big then "ok" else "bad") else String.mk (bytes.map Char.ofNat)
+      IO.println s!"{e.name} at {e.start}, {e.size} bytes: {shown}"
+    let f1 := (Fs.find dir "big").isSome
+    let f2 := (Fs.find dir "nope").isSome
+    IO.println s!"find big: {f1}, find nope: {f2}"
+  IO.println s!"size ok: {img.size == 12 * 512}"

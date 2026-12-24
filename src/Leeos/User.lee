@@ -20,7 +20,26 @@ opaque waitRaw : IO UInt64
 @[extern_c "leeos_u_wait_code"]
 opaque lastCode : IO UInt64
 
+/-- The size of directory entry `i` (`err` past the end); its name is
+read with `direntChar`. -/
+@[extern_c "leeos_u_dirent"]
+opaque direntRaw (i : UInt64) : IO UInt64
+
+@[extern_c "leeos_u_dirent_char"]
+opaque direntChar (k : UInt64) : IO UInt64
+
+@[extern_c "leeos_u_file_size"]
+opaque fileSizeRaw (path : String) : IO UInt64
+
+@[extern_c "leeos_u_read_file"]
+opaque readFileRaw (path : String) : IO String
+
 def err : Nat := 18446744073709551615
+
+/-- Stops the machine (QEMU's test device): 0 passes. -/
+def halt (code : Nat) : IO Unit := do
+  let _ ← syscall 14 (UInt64.ofNat code) 0 0
+  pure ()
 
 def getpid : IO Nat := do pure (← syscall 3 0 0 0).toNat
 
@@ -35,5 +54,23 @@ def spawn (name : String) : IO (Option Nat) := do
 def wait : IO (Option (Nat × Nat)) := do
   let r := (← waitRaw).toNat
   if r == err then pure none else pure (some (r, (← lastCode).toNat))
+
+/-- The files on the disk: name and size. -/
+partial def listFrom (i : Nat) : IO (List (String × Nat)) := do
+  let n := (← direntRaw (UInt64.ofNat i)).toNat
+  if n == err then return []
+  let mut cs := []
+  for k in List.range 64 do
+    let c := (← direntChar (UInt64.ofNat k)).toNat
+    if c == 0 then break
+    cs := cs ++ [Char.ofNat c]
+  return (String.mk cs, n) :: (← listFrom (i + 1))
+
+def files : IO (List (String × Nat)) := listFrom 0
+
+/-- The contents of a file on the disk (text). -/
+def readFile (path : String) : IO (Option String) := do
+  if (← fileSizeRaw path).toNat == err then return none
+  return some (← readFileRaw path)
 
 end Leeos.User

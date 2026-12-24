@@ -1,0 +1,38 @@
+-- The acceptance test of the kernel (roadmap v0.9): leeos boots into the
+-- shell (user/sh.lee, a user program in Lee loaded from the disk), which
+-- reads lines from the console: `ls`, `cat`, a user program written in
+-- Lee with arguments, an unknown command, then `halt`.
+-- before: mkdir -p build/user && for p in sh hello cat ls exit42; do tools/build-user.sh user/$p.lee build/user/$p || exit 1; done
+-- before: tools/mkfs.sh build/qemu/shell.img sh=build/user/sh hello=build/user/hello cat=build/user/cat ls=build/user/ls exit42=build/user/exit42 readme.txt=user/readme.txt
+-- qemu: -global virtio-mmio.force-legacy=false -drive file=build/qemu/shell.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+-- input: ls
+-- input: cat readme.txt
+-- input: hello
+-- input: cat readme.txt nosuch
+-- input: exit42
+-- input: frobnicate
+-- input: halt
+-- expect: leeos: booting
+-- expect: leeos: disk with 6 files
+-- expect: leeos shell (help for commands)
+-- expect: $ ls
+-- expect: readme.txt      71
+-- expect: $ cat readme.txt
+-- expect: leeos: an operating system in Lee
+-- expect: $ hello
+-- expect: hello from user mode, in Lee
+-- expect: fib 20 = 6765
+-- expect: depth 30000
+-- expect: $ cat readme.txt nosuch
+-- expect: this file comes from the virtio disk
+-- expect: cat: nosuch: no such file
+-- expect: $ exit42
+-- expect: exit42: pid 3
+-- expect: sh: exit42: exit 42
+-- expect: $ frobnicate
+-- expect: sh: frobnicate: not found
+-- expect: $ halt
+-- expect: leeos: halt
+import Leeos.Kernel
+
+def main : IO Unit := Leeos.Kernel.main "sh"

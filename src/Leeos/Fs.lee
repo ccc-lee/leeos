@@ -1,0 +1,89 @@
+/-! leeos's file system, as pure functions over sectors (512 bytes), used
+both by `tools/Mkfs.lee` (on the host, to make a disk image) and by the
+kernel (to read it). A flat directory, files stored contiguously:
+
+- sector 0, the superblock: magic "LEEOSFS1", the number of files, the
+  first directory sector and how many there are, the first data sector,
+  the image's size in sectors (64-bit little-endian words);
+- the directory: 64-byte entries, 8 to a sector: the name (48 bytes,
+  NUL-padded), its first sector, its size in bytes;
+- the files' bytes, each from a sector boundary.
+
+`parse_image` (tests/run/fs.lee) reads back what `image` writes. -/
+import Leeos.Elf
+
+namespace Leeos.Fs
+
+def sector : Nat := 512
+def magic : Nat := 3554261854551622988   -- "LEEOSFS1"
+def nameLen : Nat := 48
+def entrySize : Nat := 64
+/-- Directory sectors (room for 64 files). -/
+def dirSectors : Nat := 8
+def dirStart : Nat := 1
+def dataStart : Nat := dirStart + dirSectors
+
+structure Entry where
+  name : String
+  start : Nat
+  size : Nat
+  deriving Repr, BEq, Inhabited
+
+structure Super where
+  nfiles : Nat
+  dirStart : Nat
+  dirSectors : Nat
+  dataStart : Nat
+  total : Nat
+  deriving Repr
+
+def sectorsOf (n : Nat) : Nat := (n + sector - 1) / sector
+
+/-- Where each file goes, from `dataStart` on. -/
+def layout : Nat → List (String × Nat) → List Entry
+  | _, [] => []
+  | at, (n, size) :: fs => ⟨n, at, size⟩ :: layout (at + sectorsOf size) fs
+
+/-! ## Encoding -/
+
+/-- `v` as `n` little-endian bytes. -/
+def bytesOf (v : Nat) : Nat → List Nat
+  | 0 => []
+  | n + 1 => v % 256 :: bytesOf (v / 256) n
+
+def pad (n : Nat) (xs : List Nat) : List Nat := (xs ++ List.replicate n 0).take n
+
+def encodeEntry (e : Entry) : List Nat :=
+  pad nameLen (e.name.toList.map Char.val) ++ bytesOf e.start 8 ++ bytesOf e.size 8
+
+def encodeSuper (s : Super) : List Nat :=
+  pad sector (bytesOf magic 8 ++ bytesOf s.nfiles 8 ++ bytesOf s.dirStart 8 ++ bytesOf s.dirSectors 8 ++
+    bytesOf s.dataStart 8 ++ bytesOf s.total 8)
+
+/-- The whole image for `files` (name and bytes). -/
+def image (files : List (String × List Nat)) : List Nat :=
+  let es := layout dataStart (files.map (fun f => (f.1, f.2.length)))
+  let total := es.foldl (fun m e => Nat.max m (e.start + sectorsOf e.size)) dataStart
+  encodeSuper ⟨files.length, dirStart, dirSectors, dataStart, total⟩ ++
+    pad (dirSectors * sector) (es.flatMap encodeEntry) ++
+    files.flatMap (fun f => pad (sectorsOf f.2.length * sector) f.2)
+
+/-! ## Decoding (`b i` is byte `i` of what was read) -/
+
+def parseSuper (b : Nat → Nat) : Option Super :=
+  if Elf.le b 0 8 != magic then none
+  else some ⟨Elf.le b 8 8, Elf.le b 16 8, Elf.le b 24 8, Elf.le b 32 8, Elf.le b 40 8⟩
+
+/-- The name in the 48 bytes at `o`, up to the first NUL. -/
+def nameAt (b : Nat → Nat) (o : Nat) : String :=
+  String.mk (((List.range nameLen).map (fun i => b (o + i))).takeWhile (· != 0) |>.map Char.ofNat)
+
+/-- The first `n` entries of a directory whose bytes are `b`. -/
+def parseDir (b : Nat → Nat) (n : Nat) : List Entry :=
+  (List.range n).map (fun i =>
+    let o := i * entrySize
+    ⟨nameAt b o, Elf.le b (o + nameLen) 8, Elf.le b (o + nameLen + 8) 8⟩)
+
+def find (dir : List Entry) (name : String) : Option Entry := dir.find? (fun e => e.name == name)
+
+end Leeos.Fs

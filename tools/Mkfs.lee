@@ -1,0 +1,29 @@
+-- mkfs for leeos (a host program): writes the image of the files given as
+-- NAME=PATH, as hex text (Lee cannot write binary files yet:
+-- doc/lee-requests.md #12; tools/mkfs.sh turns it into bytes with xxd).
+--   mkfs OUT.hex NAME=PATH ...
+import Leeos.Fs
+
+open Leeos
+
+/-- The bytes of a file, through `od` (Lee reads only UTF-8 text). -/
+def readBytes (path : String) : IO (List Nat) := do
+  let out ← IO.ofExcept (← IO.Process.run { cmd := "od", args := ["-An", "-v", "-tu1", path] })
+  pure (out.words.filterMap String.toNat?)
+
+def hexDigit (n : Nat) : Char := "0123456789abcdef".toList.getD n '0'
+
+def hexBytes (bs : List Nat) : String :=
+  String.mk (bs.flatMap (fun b => [hexDigit (b / 16), hexDigit (b % 16)]))
+
+def main : IO Unit := do
+  match ← IO.getArgs with
+  | out :: specs =>
+    let mut files := []
+    for s in specs do
+      match s.splitOn "=" with
+      | [name, path] => files := files ++ [(name, ← readBytes path)]
+      | _ => IO.eprintln s!"mkfs: expected NAME=PATH, got {s}"
+    IO.FS.writeFile out (hexBytes (Fs.image files))
+    IO.println s!"mkfs: {files.length} files"
+  | [] => IO.eprintln "usage: mkfs OUT.hex NAME=PATH ..."

@@ -33,12 +33,44 @@ void _exit(int code) {
 }
 
 int _getpid(void) { return (int)sys3(3, 0, 0, 0); }
-int _close(int fd) { (void)fd; return -1; }
+
+#include <string.h>
+int _open(const char *p, int f, int m) {
+    (void)f; (void)m;
+    long r = sys3(10, (long)p, (long)strlen(p), 0);
+    if (r == -1) {
+        errno = ENOENT;
+        return -1;
+    }
+    return (int)r;
+}
+int _close(int fd) { return fd < 3 ? 0 : (int)sys3(11, fd, 0, 0); }
 int _lseek(int fd, int off, int whence) { (void)fd; (void)off; (void)whence; return 0; }
-int _fstat(int fd, struct stat *st) { (void)fd; st->st_mode = S_IFCHR; return 0; }
-int _isatty(int fd) { (void)fd; return 1; }
+int _fstat(int fd, struct stat *st) {
+    memset(st, 0, sizeof *st);
+    if (fd < 3) {
+        st->st_mode = S_IFCHR;
+        return 0;
+    }
+    long n = sys3(12, fd, 0, 0);
+    if (n == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    st->st_mode = S_IFREG;
+    st->st_size = n;
+    return 0;
+}
+int _stat(const char *p, struct stat *st) {
+    int fd = _open(p, 0, 0);
+    if (fd < 0) return -1;
+    int r = _fstat(fd, st);
+    _close(fd);
+    return r;
+}
+int stat(const char *p, struct stat *st) { return _stat(p, st); }
+int _isatty(int fd) { return fd < 3; }
 int _kill(int pid, int sig) { (void)pid; (void)sig; errno = EINVAL; return -1; }
-int _open(const char *p, int f, int m) { (void)p; (void)f; (void)m; return -1; }
 int _gettimeofday(void *tv, void *tz) { (void)tv; (void)tz; return -1; }
 
 /* ---- leeos system calls for Lee programs (`Leeos.User`) ---- */
@@ -46,9 +78,44 @@ uint64_t leeos_u_syscall(uint64_t n, uint64_t a, uint64_t b, uint64_t c) {
     return (uint64_t)sys3((long)n, (long)a, (long)b, (long)c);
 }
 
-#include <string.h>
 uint64_t leeos_u_spawn(const char *name) { return (uint64_t)sys3(8, (long)name, (long)strlen(name), 0); }
 
 static uint64_t wait_code;
 uint64_t leeos_u_wait(void) { return (uint64_t)sys3(9, (long)&wait_code, 0, 0); }
 uint64_t leeos_u_wait_code(void) { return wait_code; }
+
+/* The i-th directory entry: its size (2^64 - 1 past the end); its name is
+   kept for leeos_u_dirent_name. */
+static char dirent_name[64];
+uint64_t leeos_u_dirent(uint64_t i) { return (uint64_t)sys3(13, (long)i, (long)dirent_name, sizeof dirent_name); }
+uint64_t leeos_u_dirent_char(uint64_t k) { return k < sizeof dirent_name ? (uint8_t)dirent_name[k] : 0; }
+
+/* Whole files for Lee programs (Lee's bare-metal runtime has no file
+   system: doc/lee-requests.md #13). Size, or 2^64 - 1 if there is no such
+   file; the contents as a C string (NUL bytes end it early). */
+#include <stdlib.h>
+uint64_t leeos_u_file_size(const char *path) {
+    long fd = sys3(10, (long)path, (long)strlen(path), 0);
+    if (fd == -1) return ~0ULL;
+    long n = sys3(12, fd, 0, 0);
+    sys3(11, fd, 0, 0);
+    return (uint64_t)n;
+}
+const char *leeos_u_read_file(const char *path) {
+    static char *buf;
+    free(buf);
+    buf = 0;
+    long fd = sys3(10, (long)path, (long)strlen(path), 0);
+    if (fd == -1) return "";
+    long n = sys3(12, fd, 0, 0);
+    buf = malloc(n + 1);
+    long got = 0;
+    while (got < n) {
+        long r = sys3(7, fd, (long)(buf + got), n - got);
+        if (r <= 0 || r == -1) break;
+        got += r;
+    }
+    buf[got] = 0;
+    sys3(11, fd, 0, 0);
+    return buf;
+}

@@ -17,3 +17,6 @@ repository，目前以 workaround 處理，Lee 改好後再移除。多數屬於
 | 10 | `let some x ← e \| alt`（Lean 的模式 `let`） | `need : Option α → String → IO α` |
 | 11 | `IO.exit` 的型別是 `IO Unit`，不能用在要 `IO α` 的地方（Lean 是 `IO α`） | 後面接 `pure default`，需要 `Inhabited` |
 | 12 | 二進位檔案的讀寫（`IO.FS.readBinFile`／`writeBinFile` 與 `ByteArray`）：`readFile` 只收 UTF-8，`mkfs` 讀不了 ELF | `mkfs` 經 `od` 讀位元組、輸出十六進位再以 `xxd -r -p` 轉成映像檔 |
+| 13 | 裸機 runtime（`LEE_NO_THREADS`）一律定義 `LEE_NO_FS`，`IO.FS.readFile` 等回 "no file system"；希望有選項讓它們照常經過 newlib（`fopen`／`_open`…），作業系統提供系統呼叫即可 | `Leeos.User.readFile`（C 輔助函式直接做 leeos 的系統呼叫） |
+| 14 | `s!"…"` 插值裡不能有字串字面值（`{f "x"}` 報 unterminated `{`） | 先 `let` |
+| 15 | `for x in ← e do` 要寫成 `for x in (← e) do` | 加括號 |

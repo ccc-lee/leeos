@@ -1,0 +1,5 @@
+-- The leeos kernel: boots, mounts the disk and runs the shell
+-- (tools/image.sh builds it with the disk; tools/run.sh boots it).
+import Leeos.Kernel
+
+def main : IO Unit := Leeos.Kernel.main "sh"

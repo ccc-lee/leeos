@@ -22,7 +22,7 @@ def main : IO Unit := do
   match k0.progs.find? (fun p => p.1 == "init") with
   | none => IO.println "no init"
   | some (_, addr, size) =>
-    match ← spawnElf k0 0 addr size with
+    match ← spawnElf k0 0 addr size ["init"] with
     | none => IO.println "spawn failed"
     | some k =>
       let k ← loop k

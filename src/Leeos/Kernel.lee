@@ -13,6 +13,8 @@ import Leeos.Sched
 import Leeos.Machine
 import Leeos.Elf
 import Leeos.Abi
+import Leeos.Fs
+import Leeos.Virtio
 
 namespace Leeos.Kernel
 
@@ -126,6 +128,12 @@ inductive PState where
   | waiting
   deriving BEq, Repr
 
+/-- An open file: its descriptor, directory entry and read position. -/
+structure OpenFile where
+  fd : Nat
+  ent : Fs.Entry
+  off : Nat
+
 structure Proc where
   pid : Nat
   parent : Nat
@@ -134,6 +142,16 @@ structure Proc where
   /-- The end of the user heap (`sbrk`). -/
   brk : Nat
   state : PState
+  files : List OpenFile
+  nextFd : Nat
+
+def Proc.new (pid parent root ctx brk : Nat) : Proc :=
+  { pid := pid, parent := parent, root := root, ctx := ctx, brk := brk, state := .ready, files := [], nextFd := 3 }
+
+/-- The mounted file system: the disk and its directory. -/
+structure FsState where
+  blk : Virtio.Blk
+  dir : List Fs.Entry
 
 structure KState where
   mem : Mem
@@ -146,10 +164,11 @@ structure KState where
   switches : Nat
   /-- How many stack pages were mapped on page faults. -/
   grown : Nat
-  /-- The programs a process may spawn: name, physical address, size. -/
+  /-- Programs linked into the kernel image: name, physical address, size. -/
   progs : List (String × Nat × Nat)
+  fs : Option FsState
 
-instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0, []⟩⟩
+instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0, [], none⟩⟩
 
 def KState.alive (k : KState) : Nat :=
   (List.range k.procs.length).foldl (fun acc i =>
@@ -209,7 +228,7 @@ def spawnCode (k : KState) (parent : Nat) (words : List Nat) : IO (Option KState
         setReg ctx 2 userTop
         setReg ctx slotPc userBase
         setReg ctx slotSatp (satp root)
-        let p : Proc := ⟨k.nextPid, parent, root, ctx, userBase + 4096 * 1024, .ready⟩
+        let p := Proc.new k.nextPid parent root ctx (userBase + 4096 * 1024)
         pure (some { k with mem := m3, procs := k.procs ++ [p], nextPid := k.nextPid + 1 })
 
 /-! ## Loading ELF programs -/
@@ -248,10 +267,24 @@ def loadSegs (m : Mem) (root file : Nat) : List Elf.Seg → IO (Option Mem)
     | some m' =>
       if (← copySeg m' root file sg) then loadSegs m' root file ss else pure none
 
+/-- The initial stack for `args`, below `top`: the strings (NUL-ended),
+then the `argv` array (8-byte pointers, a null at the end). The stack
+pointer (16-byte aligned, at `argv`) and the bytes to store, with their
+addresses. -/
+def argStack (top : Nat) (args : List String) : Nat × List (Nat × List Nat) :=
+  let strs := args.map (fun a => a.toList.map Char.val ++ [0])
+  let (addrs, low) := strs.foldl (fun (acc : List Nat × Nat) b => (acc.1 ++ [acc.2 - b.length], acc.2 - b.length))
+    ([], top)
+  let argv := (low - 8 * (args.length + 1)) / 16 * 16
+  let ptrs := (addrs ++ [0]).flatMap (fun a => Fs.bytesOf a 8)
+  (argv, (argv, ptrs) :: (addrs.zip strs))
+
 /-- A new process for the parsed executable `segs` (entry `entry`) at
-physical address `file`. -/
+physical address `file`, started with `args` (`argc` in a0, `argv` in
+a1, as `main (argc, argv)` wants them). -/
 @[trusted]
-def spawnSegs (k : KState) (parent file entry : Nat) (segs : List Elf.Seg) : IO (Option KState) := do
+def spawnSegs (k : KState) (parent file entry : Nat) (segs : List Elf.Seg) (args : List String) :
+    IO (Option KState) := do
   match ← k.mem.newSpace with
   | none => pure none
   | some (root, m1) =>
@@ -260,29 +293,42 @@ def spawnSegs (k : KState) (parent file entry : Nat) (segs : List Elf.Seg) : IO 
     | some m2 =>
       match ← m2.mapNew root (userTop - page) (fR + fW + fU) with
       | none => pure none
-      | some (_, m3) =>
+      | some (stk, m3) =>
         let _ ← Machine.fenceI
+        let (sp, writes) := argStack userTop args
+        for (va, bs) in writes do
+          let mut i := 0
+          for b in bs do
+            Raw.store8 (stk * page + (va + i - (userTop - page))) b
+            i := i + 1
         let ctx ← Raw.alloc ctxSize
         let _ ← Machine.zero (UInt64.ofNat ctx) (UInt64.ofNat ctxSize)
-        setReg ctx 2 userTop
+        setReg ctx 2 sp
+        setReg ctx 10 args.length
+        setReg ctx 11 sp
         setReg ctx slotPc entry
         setReg ctx slotSatp (satp root)
-        let p : Proc := ⟨k.nextPid, parent, root, ctx, Elf.imageEnd segs, .ready⟩
+        let p := Proc.new k.nextPid parent root ctx (Elf.imageEnd segs)
         pure (some { k with mem := m3, procs := k.procs ++ [p], nextPid := k.nextPid + 1 })
+
+/-- The total length of the arguments' strings may not exceed this (they
+must fit the first stack page with their pointers). -/
+def argMax : Nat := 2048
 
 /-- A process running the ELF executable at physical address `file`
 (`size` bytes), with one stack page below `userTop` (more are mapped when
 the stack grows into them). -/
 @[trusted]
-def spawnElf (k : KState) (parent file size : Nat) : IO (Option KState) := do
+def spawnElf (k : KState) (parent file size : Nat) (args : List String) : IO (Option KState) := do
   let hdr := (← readBytes file (Nat.min size 64)).toArray
   let (phoff, phsize, phnum) := Elf.phTable (fun i => hdr.getD i 0)
   let all := (← readBytes file (Nat.min size (phoff + phsize * phnum))).toArray
   match Elf.parse (fun i => all.getD i 0) with
   | none => pure none
   | some (entry, segs) =>
-    if segs.any (fun sg => sg.off + sg.filesz > size) then pure none
-    else spawnSegs k parent file entry segs
+    if segs.any (fun sg => sg.off + sg.filesz > size) ||
+        (args.map (fun a => a.length + 9)).foldl (· + ·) 0 > argMax then pure none
+    else spawnSegs k parent file entry segs args
 
 /-- The programs linked into the kernel image (`tools/embed.sh`): name,
 physical address, size. -/
@@ -305,6 +351,105 @@ def progs : IO (List (String × Nat × Nat)) := do
     let name ← cString (← Raw.load64 e)
     out := out ++ [(name, ← Raw.load64 (e + 8), ← Raw.load64 (e + 16))]
   return out
+
+/-! ## The disk -/
+
+/-- Reads `count` sectors from `sector` into physical address `dst`, at
+most 64 at a time (`fuel` requests at most). -/
+def diskGo (b : Virtio.Blk) : (fuel sector dst count : Nat) → IO (Option Virtio.Blk)
+  | 0, _, _, _ => pure (some b)
+  | fuel + 1, sector, dst, count => do
+    if count == 0 then return some b
+    let n := Nat.min count 64
+    match ← b.rw false sector dst (n * Fs.sector) with
+    | none => return none
+    | some b' => diskGo b' fuel (sector + n) (dst + n * Fs.sector) (count - n)
+
+def diskRead (b : Virtio.Blk) (sector dst count : Nat) : IO (Option Virtio.Blk) :=
+  diskGo b (count / 64 + 1) sector dst count
+
+/-- Bytes `[off, off + n)` of file `e` (clipped to its size) into physical
+address `dst`; how many. -/
+@[trusted]
+def FsState.readAt (fs : FsState) (e : Fs.Entry) (off n dst : Nat) : IO (Option (Nat × FsState)) := do
+  let n := Nat.min n (e.size - off)
+  if n == 0 then return some (0, fs)
+  let first := off / Fs.sector
+  let count := (off + n + Fs.sector - 1) / Fs.sector - first
+  let buf ← Raw.alloc (count * Fs.sector)
+  match ← diskRead fs.blk (e.start + first) buf count with
+  | none =>
+    Raw.free buf
+    return none
+  | some b =>
+    let _ ← Machine.copy (UInt64.ofNat dst) (UInt64.ofNat (buf + off % Fs.sector)) (UInt64.ofNat n)
+    Raw.free buf
+    return some (n, { fs with blk := b })
+
+/-- Finds the disk and reads its directory. -/
+@[trusted]
+def mount (k : KState) : IO KState := do
+  match ← Virtio.find Virtio.slots with
+  | none => pure k
+  | some base =>
+    match ← k.mem.allocPage with
+    | none => pure k
+    | some (ring, m) =>
+      match ← Virtio.init base (ring * page) with
+      | none => pure k
+      | some b =>
+        let n := Fs.dataStart
+        let buf ← Raw.alloc (n * Fs.sector)
+        match ← diskRead b 0 buf n with
+        | none => pure { k with mem := m }
+        | some b' =>
+          let bytes := (← readBytes buf (n * Fs.sector)).toArray
+          Raw.free buf
+          let rd := fun i => bytes.getD i 0
+          match Fs.parseSuper rd with
+          | none => pure { k with mem := m }
+          | some sb =>
+            let dir := Fs.parseDir (fun i => rd (sb.dirStart * Fs.sector + i)) sb.nfiles
+            pure { k with mem := m, fs := some ⟨b', dir⟩ }
+
+/-- Copies `n` bytes from physical address `src` to a process's address
+`va`, a page at a time (false if a page is not mapped writable). -/
+@[trusted]
+def copyToUser (m : Mem) (root : Nat) : (fuel va src n : Nat) → IO Bool
+  | 0, _, _, _ => pure true
+  | fuel + 1, va, src, n => do
+    if n == 0 then return true
+    let c := Nat.min n (page - va % page)
+    match m.phys root va fW with
+    | none => return false
+    | some pa =>
+      let _ ← Machine.copy (UInt64.ofNat pa) (UInt64.ofNat src) (UInt64.ofNat c)
+      copyToUser m root fuel (va + c) (src + c) (n - c)
+
+/-! ## The console -/
+
+@[trusted]
+def putc (c : Nat) : IO Unit := do
+  let s := String.singleton (Char.ofNat (c % 256))
+  IO.print s
+
+def uartLsr : Nat := 268435461
+
+/-- The bytes typed so far, up to `n` or the end of a line (CR becomes
+LF), echoed. -/
+@[trusted]
+def readConsole : (n : Nat) → IO (List Nat)
+  | 0 => pure []
+  | n + 1 => do
+    if (← Raw.load8 uartLsr) % 2 == 0 then return []
+    let c ← Raw.load8 268435456
+    let c := if c == 13 then 10 else c
+    if c == 10 then
+      IO.print "\n"
+      return [10]
+    else
+      putc c
+      return c :: (← readConsole n)
 
 /-! ## The trap loop -/
 
@@ -362,11 +507,6 @@ def KState.pick (k : KState) (i : Nat) : Option Nat :=
   let n := Sched.next i k.alive k.procs.length
   if n < k.procs.length then some n else none
 
-@[trusted]
-def putc (c : Nat) : IO Unit := do
-  let s := String.singleton (Char.ofNat (c % 256))
-  IO.print s
-
 /-- The bytes `[va, va + n)` of a process's memory (`none` if a page is not
 mapped readable). -/
 @[trusted]
@@ -395,6 +535,45 @@ def writeUser (m : Mem) (root : Nat) : (va v n : Nat) → IO Bool
       Raw.store8 pa (v % 256)
       writeUser m root (va + 1) (v / 256) n
 
+/-- Stores bytes at a process's address `va` (false if a page is not
+mapped writable). -/
+@[trusted]
+def writeBytes (m : Mem) (root : Nat) : (va : Nat) → List Nat → IO Bool
+  | _, [] => pure true
+  | va, b :: bs => do
+    match m.phys root va fW with
+    | none => pure false
+    | some pa =>
+      Raw.store8 pa b
+      writeBytes m root (va + 1) bs
+
+/-- A child of `parent` running the program `name` linked into the
+kernel image. -/
+def spawnLinked (k : KState) (parent : Nat) (name : String) (args : List String) : IO (Option KState) := do
+  match k.progs.find? (fun pr => pr.1 == name) with
+  | none => return none
+  | some (_, addr, size) => spawnElf k parent addr size args
+
+/-- A child of `parent` running the program `name` from the disk (or,
+failing that, linked into the kernel), with arguments `args`. -/
+@[trusted]
+def spawnFile (k : KState) (parent : Nat) (name : String) (args : List String) : IO (Option KState) := do
+  match k.fs with
+  | some fs =>
+    match Fs.find fs.dir name with
+    | some e =>
+      let buf ← Raw.alloc (e.size + 1)
+      match ← fs.readAt e 0 e.size buf with
+      | none =>
+        Raw.free buf
+        return none
+      | some (_, fs') =>
+        let r ← spawnElf { k with fs := some fs' } parent buf e.size args
+        Raw.free buf
+        return r
+    | none => spawnLinked k parent name args
+  | none => spawnLinked k parent name args
+
 /-- What a system call does to the process and the kernel. -/
 inductive Res where
   | resume (v : Nat) (k : KState)
@@ -403,6 +582,8 @@ inductive Res where
   | kill
   /-- Wait: the process sleeps and retries the call when woken. -/
   | block
+  /-- Nothing to read yet: the process retries the call after the others had a turn. -/
+  | retry
 
 /-- `sbrk(inc)` for process `i`: maps the new heap pages; the old end of
 the heap, or `err`. -/
@@ -428,16 +609,67 @@ def sysCall (k : KState) (i : Nat) (p : Proc) (num a0 a1 a2 : Nat) : IO Res := d
       IO.print (bytesString bs)
       return .resume a2 k
   else if num == Abi.sbrk then sbrk k i p a0
-  else if num == Abi.read then return .resume 0 k
+  else if num == Abi.read then
+    if a0 == 0 then
+      let bs ← readConsole (Nat.min a2 1024)
+      if bs.isEmpty then return .retry
+      let _ ← writeBytes k.mem p.root a1 bs
+      return .resume bs.length k
+    else
+      match p.files.find? (fun f => f.fd == a0), k.fs with
+      | some f, some fs =>
+        let n := Nat.min a2 (f.ent.size - f.off)
+        let buf ← Raw.alloc (n + 1)
+        match ← fs.readAt f.ent f.off n buf with
+        | none =>
+          Raw.free buf
+          return .resume Abi.err k
+        | some (got, fs') =>
+          let ok ← copyToUser k.mem p.root (got / page + 2) a1 buf got
+          Raw.free buf
+          let p' := { p with files := p.files.map (fun g => if g.fd == a0 then { g with off := g.off + got } else g) }
+          return .resume (if ok then got else Abi.err) ({ k with fs := some fs' }.setProc i p')
+      | _, _ => return .resume Abi.err k
+  else if num == Abi.openF then
+    match ← userBytes k.mem p.root a0 (Nat.min a1 64), k.fs with
+    | some bs, some fs =>
+      match Fs.find fs.dir (bytesString bs) with
+      | none => return .resume Abi.err k
+      | some e =>
+        let p' := { p with files := p.files ++ [⟨p.nextFd, e, 0⟩], nextFd := p.nextFd + 1 }
+        return .resume p.nextFd (k.setProc i p')
+    | _, _ => return .resume Abi.err k
+  else if num == Abi.closeF then
+    return .resume 0 (k.setProc i { p with files := p.files.filter (fun f => f.fd != a0) })
+  else if num == Abi.fsize then
+    match p.files.find? (fun f => f.fd == a0) with
+    | some f => return .resume f.ent.size k
+    | none => return .resume Abi.err k
+  else if num == Abi.halt then
+    IO.println ""
+    IO.println "leeos: halt"
+    let _ ← Machine.halt (UInt64.ofNat a0)
+    return .exit a0
+  else if num == Abi.dirent then
+    match k.fs with
+    | none => return .resume Abi.err k
+    | some fs =>
+      match fs.dir.get? a0 with
+      | none => return .resume Abi.err k
+      | some e =>
+        let name := e.name.toList.map Char.val ++ [0]
+        if name.length > a2 then return .resume Abi.err k
+        let _ ← writeBytes k.mem p.root a1 name
+        return .resume e.size k
   else if num == Abi.spawn then
-    match ← userBytes k.mem p.root a0 (Nat.min a1 64) with
+    match ← userBytes k.mem p.root a0 (Nat.min a1 argMax) with
     | none => return .resume Abi.err k
     | some bs =>
-      let name := bytesString bs
-      match k.progs.find? (fun pr => pr.1 == name) with
-      | none => return .resume Abi.err k
-      | some (_, addr, size) =>
-        match ← spawnElf k p.pid addr size with
+      let args := (bytesString bs).words
+      match args with
+      | [] => return .resume Abi.err k
+      | name :: _ =>
+        match ← spawnFile k p.pid name args with
         | none => return .resume Abi.err k
         | some k' => return .resume (k'.nextPid - 1) k'
   else if num == Abi.wait then
@@ -489,6 +721,9 @@ partial def syscall (k : KState) (p : Proc) : IO KState := do
   | .block =>
     setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
     switchNext (k.setProc k.cur { p with state := .waiting })
+  | .retry =>
+    setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
+    switchNext k
 
 /-- Kills the current process for a fault. -/
 partial def fault (k : KState) (p : Proc) (cause : Nat) : IO KState := do
@@ -521,6 +756,24 @@ end
 def boot (quantum : Nat) : IO KState := do
   let a ← Machine.framesStart
   let b ← Machine.framesEnd
-  pure ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0, 0, (← progs)⟩
+  let k : KState := ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0, 0, (← progs),
+    none⟩
+  mount k
+
+/-- The kernel: boot, mount the disk, run `init` from it (with no
+arguments but its name) until no process is left, then stop the machine. -/
+def main (init : String) : IO Unit := do
+  IO.println "leeos: booting"
+  let k ← boot 100000
+  match k.fs with
+  | none => IO.println "leeos: no disk"
+  | some fs => IO.println s!"leeos: disk with {fs.dir.length} files"
+  match ← spawnFile k 0 init [init] with
+  | none => IO.println s!"leeos: cannot run {init}"
+  | some k =>
+    let _ ← loop k
+    IO.println "leeos: no process left"
+  let _ ← Machine.halt 0
+  pure ()
 
 end Leeos.Kernel

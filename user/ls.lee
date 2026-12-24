@@ -1,0 +1,8 @@
+-- ls: the files on the disk and their sizes.
+import Leeos.User
+
+open Leeos
+
+def main : IO Unit := do
+  for (name, size) in (← User.files) do
+    IO.println s!"{String.rightpad 16 ' ' name}{size}"

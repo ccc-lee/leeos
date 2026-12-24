@@ -1,0 +1,48 @@
+-- sh: the leeos shell, a user program in Lee. Reads a line from the
+-- console and runs it: `ls` and `cat FILE…` are built in (so is `help`,
+-- `exit`, `halt`); anything else names a program on the disk, run as a
+-- child with the line's words as its arguments, and waited for.
+import Leeos.User
+
+open Leeos
+
+def ls : IO Unit := do
+  for (name, size) in (← User.files) do
+    IO.println s!"{String.rightpad 16 ' ' name}{size}"
+
+def cat (fs : List String) : IO Unit := do
+  for f in fs do
+    match ← User.readFile f with
+    | some s => IO.print s
+    | none => IO.println s!"cat: {f}: no such file"
+
+def run (line : String) (prog : String) : IO Unit := do
+  match ← User.spawn line with
+  | none => IO.println s!"sh: {prog}: not found"
+  | some _ =>
+    match ← User.wait with
+    | some (_, 0) => pure ()
+    | some (_, code) => IO.println s!"sh: {prog}: exit {code}"
+    | none => IO.println "sh: wait failed"
+
+def help : IO Unit := do
+  IO.println "built in: ls, cat FILE..., help, exit, halt; anything else runs a program from the disk"
+
+partial def loop : IO Unit := do
+  IO.print "$ "
+  let line ← IO.getLine
+  match line.words with
+  | [] => loop
+  | cmd :: args =>
+    if cmd == "exit" then pure ()
+    else if cmd == "halt" then User.halt 0
+    else do
+      if cmd == "ls" then ls
+      else if cmd == "cat" then cat args
+      else if cmd == "help" then help
+      else run line cmd
+      loop
+
+def main : IO Unit := do
+  IO.println "leeos shell (help for commands)"
+  loop

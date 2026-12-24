@@ -1,0 +1,10 @@
+-- cat: prints each file named on the command line.
+import Leeos.User
+
+open Leeos
+
+def main : IO Unit := do
+  for f in (← IO.getArgs) do
+    match ← User.readFile f with
+    | some s => IO.print s
+    | none => IO.println s!"cat: {f}: no such file"

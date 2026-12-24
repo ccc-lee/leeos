@@ -30,8 +30,12 @@ leeos/
 ├── src/Leeos/Refine.lee    Sv32 頁框隔離連到規格（從 Lee 的 lib/Os/Refine.lee 搬來）
 ├── src/Leeos/Sched.lee     排程策略（輪轉）與證明
 ├── src/Leeos/Syscall.lee   系統呼叫的決策與編碼
-├── src/Leeos/...           核心的純函式部分（頁表、頁框配置、行程表、檔案系統）與它們的定理
-├── kernel/Main.lee         核心本體（lee build --target riscv64-virt，經 tools/cc.sh 換成 leeos 的 runtime）
+├── src/Leeos/Vm.lee        頁框配置與 Sv39 頁表（純函式，以 `Models.Rv64.translate` 檢查）
+├── src/Leeos/Elf.lee       ELF 解析；Fs.lee 檔案系統格式；Abi.lee 系統呼叫編號；Virtio.lee 區塊裝置驅動
+├── src/Leeos/Kernel.lee    核心的 `IO` 殼：記憶體、行程、trap 迴圈、系統呼叫
+├── src/Leeos/Machine.lee   核心需要的機器操作（`@[extern_c]`，C 與組合語言）
+├── src/Leeos/User.lee      使用者程式用的系統呼叫
+├── kernel/Main.lee         核心（`Leeos.Kernel.main "sh"`；lee build --target riscv64-virt，經 tools/cc.sh 換成 leeos 的 runtime）
 ├── runtime/                核心的機制：M 模式開機韌體、S 模式 trap 入口與 context 切換（組合語言）、newlib 系統呼叫
 ├── user/                   使用者程式（Lee）與使用者 runtime（以 ecall 實作 newlib 的系統呼叫）
 ├── tools/                  建置腳本、mkfs（Lee 寫的主機程式）
@@ -68,9 +72,9 @@ leeos/
 | v0.5 | Lee 寫的使用者程式：使用者 runtime（以 `ecall` 實作 newlib 的 `_write`／`_sbrk`／`_exit`），連結在 0x40000000；核心以 Lee 解析 ELF 並對映；`sbrk` 由 Lee 配置頁框 | ✅ |
 | v0.6 | 行程：`spawn`／`wait`／`exit`／`getpid` 由 Lee 決定，行程表、父子關係、回收頁框 | ✅ |
 | v0.7 | virtio 區塊裝置（virtio-mmio，輪詢），Lee 寫的驅動 | ✅ |
-| v0.8 | 檔案系統：Lee 寫的 `mkfs`（主機程式）與核心內的唯讀檔案系統（目錄、檔案）；`open`／`read` 系統呼叫；使用者程式從磁碟載入 | ⬜ |
-| v0.9 | shell：讀一行、`ls`、`cat`、執行使用者程式、`halt`。**核心的驗收** | ⬜ |
-| v0.10 | shell 移到使用者模式（`read` 主控台、`exec`、`wait`、讀目錄的系統呼叫）；檔案寫入 | ⬜ |
+| v0.8 | 檔案系統：`Leeos.Fs`（格式的純函式，`mkfs` 與核心共用）、Lee 寫的 `tools/Mkfs.lee`（主機程式）、核心掛載 virtio 磁碟；`open`／`read`／`close`／`fsize`／`dirent` 系統呼叫；程式從磁碟載入，`argc`／`argv` 由核心放在使用者堆疊 | ✅ |
+| v0.9 | shell（`user/sh.lee`，使用者模式的 Lee 程式）：從主控台讀一行（核心的 `read` 系統呼叫、回顯）、內建 `ls`／`cat`／`help`／`exit`／`halt`，其他指令從磁碟執行並等待；`kernel/Main.lee` 開機進入 shell，`tools/image.sh`、`tools/run.sh`。**核心的驗收**（`qemu/shell.lee`） | ✅ |
+| v0.10 | 檔案寫入（`create`／`write` 系統呼叫、目錄更新寫回磁碟）、`echo TEXT > FILE`；Lee runtime 的 `IO.FS` 經 newlib 走 leeos 的系統呼叫（等 lee-requests #13） | ⬜ |
 
 ### 驗證
 

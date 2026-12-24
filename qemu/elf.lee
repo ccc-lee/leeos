@@ -27,7 +27,7 @@ def main : IO Unit := do
   match ps with
   | [] => IO.println "no programs"
   | (_, addr, size) :: _ =>
-    match ← spawnElf k0 0 addr size with
+    match ← spawnElf k0 0 addr size ["hello"] with
     | none => IO.println "spawn failed"
     | some k =>
       let k ← loop k

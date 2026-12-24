@@ -1,0 +1,39 @@
+-- The file system: the kernel mounts the virtio disk (made by
+-- tools/mkfs.sh), loads programs from it, and serves open/read/close
+-- and directory listing; cat reads files with IO.FS.readFile and gets
+-- its arguments from the kernel (argc/argv).
+-- before: mkdir -p build/user && for p in fstest ls cat; do tools/build-user.sh user/$p.lee build/user/$p || exit 1; done
+-- before: tools/mkfs.sh build/qemu/fs.img fstest=build/user/fstest ls=build/user/ls cat=build/user/cat readme.txt=user/readme.txt
+-- qemu: -global virtio-mmio.force-legacy=false -drive file=build/qemu/fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+-- expect: mounted: 4 files
+-- expect: fstest
+-- expect: readme.txt      71
+-- expect: fstest: ls: exit 0
+-- expect: leeos: an operating system in Lee
+-- expect: this file comes from the virtio disk
+-- expect: fstest: cat readme.txt: exit 0
+-- expect: cat: nosuch: no such file
+-- expect: fstest: cat nosuch: exit 0
+-- expect: fstest: cannot run nosuch
+-- expect: kernel: pid 1 exit 0
+-- expect: frames back: true
+import Leeos.Kernel
+
+open Leeos Leeos.Kernel
+
+def main : IO Unit := do
+  let k0 ← boot 100000
+  let free0 := k0.mem.frames.avail
+  match k0.fs with
+  | none => IO.println "no disk"
+  | some fs =>
+    IO.println s!"mounted: {fs.dir.length} files"
+    match ← spawnFile k0 0 "fstest" ["fstest"] with
+    | none => IO.println "spawn failed"
+    | some k =>
+      let k ← loop k
+      for p in k.procs do
+        match p.state with
+        | .zombie c => IO.println s!"kernel: pid {p.pid} exit {c}"
+        | _ => IO.println s!"kernel: pid {p.pid} not finished"
+      IO.println s!"frames back: {k.mem.frames.avail == free0}"
