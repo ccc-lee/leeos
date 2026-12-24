@@ -1,0 +1,35 @@
+/-! The machine operations the kernel needs, as C functions of leeos's
+runtime (`runtime/sys.c`, `runtime/trap.S`). Only meaningful in the
+kernel built by `tools/build.sh` (supervisor mode on QEMU `virt`). Each
+is an `@[extern_c]` declaration: Lee trusts the C side to do what the
+comment says; the roadmap's v0.14 replaces the assembly ones' comments by
+contracts proved against `Models.Rv64`. -/
+import Std.Raw
+
+namespace Leeos.Machine
+
+/-- The `time` CSR (10 MHz on QEMU `virt`). -/
+@[extern_c "leeos_time"]
+opaque time : IO UInt64
+
+/-- The `sstatus` CSR. -/
+@[extern_c "leeos_sstatus"]
+opaque sstatus : IO UInt64
+
+/-- The first and one past the last byte of the page frames the kernel
+hands out (from the link script). -/
+@[extern_c "leeos_frames_start"]
+opaque framesStart : IO UInt64
+
+@[extern_c "leeos_frames_end"]
+opaque framesEnd : IO UInt64
+
+/-- `fence rw, rw`. -/
+@[extern_c "leeos_fence"]
+opaque fence : IO UInt64
+
+/-- Stops the machine (QEMU's test device): 0 passes, anything else fails. -/
+@[extern_c "leeos_halt"]
+opaque halt (code : UInt64) : IO UInt64
+
+end Leeos.Machine

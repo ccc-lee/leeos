@@ -1,0 +1,21 @@
+-- The kernel boots: the firmware drops from machine to supervisor mode
+-- (sstatus.SPP and friends are readable only from S or M; mstatus would
+-- trap here), the Lee runtime's heap works, and the machine stops through
+-- the test device.
+-- expect: leeos: booting
+-- expect: frames: 49152 pages
+-- expect: sum: 5050
+-- expect: leeos: halt
+import Leeos.Machine
+
+open Leeos
+
+def main : IO Unit := do
+  IO.println "leeos: booting"
+  let a ← Machine.framesStart
+  let b ← Machine.framesEnd
+  IO.println s!"frames: {(b.toNat - a.toNat) / 4096} pages"
+  IO.println s!"sum: {(List.range 101).foldl (· + ·) 0}"
+  let t ← Machine.time
+  IO.println s!"time ok: {t.toNat != 0}"
+  IO.println "leeos: halt"

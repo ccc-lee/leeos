@@ -62,7 +62,7 @@ leeos/
 | 版本 | 內容 | 狀態 |
 |---|---|---|
 | v0.1 | 專案骨架：`lee.toml`、`test.sh`、AGENTS.md、本文件、`doc/lee-requests.md`；`Os.Spec`／`Refine`／`Sched`／`Syscall` 搬進 `Leeos.*`，證明通過 | ✅ |
-| v0.2 | 開機：leeos 自己的 runtime（M 模式韌體 → S 模式、newlib 系統呼叫、連結腳本），`tools/cc.sh` 取代 Lee 的 `runtime/virt`；Lee 寫的核心在 S 模式印出開機訊息並關機；`tests/qemu` 比對輸出 | ⬜ |
+| v0.2 | 開機：leeos 自己的 runtime（M 模式韌體 → S 模式、newlib 系統呼叫、連結腳本），`tools/cc.sh` 取代 Lee 的 `runtime/virt`；Lee 寫的核心在 S 模式印出開機訊息並關機；`tests/qemu` 比對輸出 | ✅ |
 | v0.3 | 頁框與頁表：Lee 的頁框配置器、Sv39 頁表（`map`、`lookup`）的純函式模型與寫進記憶體的殼；主機測試 | ⬜ |
 | v0.4 | 使用者模式：context 切換原語 `run(ctx)`（組合語言）、S 模式 trap 入口；以 Sv39 執行使用者程式、系統呼叫（輸出、結束）、計時器搶占、兩個行程輪流、排程在 Lee | ⬜ |
 | v0.5 | Lee 寫的使用者程式：使用者 runtime（以 `ecall` 實作 newlib 的 `_write`／`_sbrk`／`_exit`），連結在 0x40000000；核心以 Lee 解析 ELF 並對映；`sbrk` 由 Lee 配置頁框 | ⬜ |
