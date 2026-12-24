@@ -1,0 +1,553 @@
+-- Refinement ① for memory isolation: the Sv32 machine (Models.Platform)
+-- against the specification (Leeos.Spec). A process's abstract memory is what
+-- its address space shows (`absMem`); if each process owns the frames of
+-- its page tables and pages, a store by the running process leaves the
+-- abstract memory of every other process unchanged, the memory half of
+-- `Leeos.step_other`.
+import Models.Platform
+import Leeos.Spec
+
+namespace Leeos.Refine
+
+open Platform
+
+/-- How processes sit in physical memory: each process's `satp` and the
+owner of each 4 KiB frame. -/
+structure Layout where
+  satp : Nat → Nat
+  owner : Nat → Nat
+
+/-- The memory process `q` sees: unmapped addresses read as 0. -/
+def absMem (cpu : RiscV.State) (satp va : Nat) : Nat :=
+  match view cpu satp va with
+  | some b => b
+  | none => 0
+
+/-- Process `q` owns every frame its translation reads: both table
+entries on each path, and each page it maps. -/
+def Owns (cpu : RiscV.State) (L : Layout) (q : Nat) : Prop :=
+  (va : Nat) → L.owner (l1Addr (L.satp q) va / 4096) = q ∧
+    L.owner (l0Addr (cpu.read (l1Addr (L.satp q) va) 4) va / 4096) = q ∧
+    OptAll (fun qa => L.owner (qa / 4096) = q) (walk cpu (L.satp q) va .load)
+
+theorem absMem_congr (s t : RiscV.State) (satp va : Nat) (h : view t satp va = view s satp va) :
+    absMem t satp va = absMem s satp va unfolding absMem := by
+  show (match view t satp va with
+    | some b => b
+    | none => 0) = (match view s satp va with
+    | some b => b
+    | none => 0)
+  rw [h]
+
+/-- A frame owned by `q` is not a frame owned by `p ≠ q`. -/
+theorem owned_ne (L : Layout) (f g p q : Nat) (hf : L.owner f = q) (hg : L.owner g = p)
+    (hpq : q ≠ p) : ¬(f = g) := fun e => by
+  rw [e, hg] at hf
+  exact hpq hf.symm
+
+/-- `o` is `some x` with `P x`. -/
+def Happens {α : Type} (P : α → Prop) : Option α → Prop
+  | some x => P x
+  | none => False
+
+/-- `P x va` for every `va`, on a step that happens. -/
+theorem happens_forall {α : Type} (o : Option α) (P : α → Nat → Prop)
+    (h : (va : Nat) → Happens (fun x => P x va) o) :
+    Happens (fun x => (va : Nat) → P x va) o unfolding Happens := by
+  cases o with
+  | none => exact h 0
+  | some x => exact h
+
+theorem happens_mono {α : Type} (o : Option α) (A B : α → Prop) (h : Happens A o)
+    (f : (x : α) → A x → B x) : Happens B o unfolding Happens := by
+  cases o with
+  | none => exact h
+  | some x => exact f x h
+
+/-- Refinement of isolation for a store: process `p` runs and stores,
+with paging on, inside a frame it owns. Every other process `q` that owns
+its frames sees the same memory afterwards. -/
+theorem step_store_isolated (m : Machine) (L : Layout) (p q : Nat) (ppc pa : Nat)
+    (wd : RiscV.Width) (rs1 rs2 off : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns m.cpu L q) (hpq : q ≠ p) :
+    (match Platform.step m with
+     | some m' => absMem m'.cpu (L.satp q) = absMem m.cpu (L.satp q)
+     | none => False) unfolding Owns Happens := by
+  have each : (va : Nat) →
+      Happens (fun m' => view m'.cpu (L.satp q) va = view m.cpu (L.satp q) va) (Platform.step m) :=
+    fun va => by
+      obtain ⟨a1, a0, ad⟩ := hq va
+      exact step_view_other m ppc pa wd rs1 rs2 off (L.satp q) va hp hv hf hd ht hdev hin
+        (owned_ne L _ _ p q a1 hpa hpq) (owned_ne L _ _ p q a0 hpa hpq)
+        (optAll_imp _ _ _ (fun qa h => owned_ne L _ _ p q h hpa hpq) ad)
+  exact happens_mono (Platform.step m) _ _
+    (happens_forall (Platform.step m) (fun m' va => view m'.cpu (L.satp q) va = view m.cpu (L.satp q) va) each)
+    (fun m' h => funext (fun va => absMem_congr m.cpu m'.cpu (L.satp q) va (h va)))
+
+/-- Ownership is an invariant: a store into a frame of `p` leaves every
+other process `q` owning the frames of its translation (its table
+entries are not written, so its walks do not change). -/
+theorem owns_store (s : RiscV.State) (L : Layout) (p q pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat)
+    (hpa32 : pa < 4294967296) (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hpq : q ≠ p) (hq : Owns s L q) :
+    Owns (memExec s pa (.store wd rs1 rs2 off)) L q unfolding Owns := fun va => by
+  obtain ⟨a1, a0, ad⟩ := hq va
+  have e1 := store_read_other s pa wd rs1 rs2 off _ hpa32 hin (l1Addr_lt _ va)
+    (l1Addr_aligned _ va) (owned_ne L _ _ p q a1 hpa hpq)
+  have e0 := store_read_other s pa wd rs1 rs2 off _ hpa32 hin (l0Addr_lt _ va)
+    (l0Addr_aligned _ va) (owned_ne L _ _ p q a0 hpa hpq)
+  have hw := walk_congr s _ (L.satp q) va .load e1 e0
+  refine ⟨a1, ?_, ?_⟩
+  · rw [e1]
+    exact a0
+  · rw [hw]
+    exact ad
+
+/-- The step form: after the store, `q` still owns its frames, so
+`step_store_isolated` applies again at the next step. -/
+theorem step_store_owns (m : Machine) (L : Layout) (p q : Nat) (ppc pa : Nat)
+    (wd : RiscV.Width) (rs1 rs2 off : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns m.cpu L q) (hpq : q ≠ p) :
+    Happens (fun m' => Owns m'.cpu L q) (Platform.step m) unfolding memAccess Happens := by
+  rw [step_paged_mem m ppc (RiscV.add (m.cpu.reg rs1) off) pa .store (.store wd rs1 rs2 off) hp hv hf hd rfl ht hdev]
+  exact owns_store m.cpu L p q pa wd rs1 rs2 off (translate_lt m _ pa .store ht) hin hpa hpq hq
+
+/-! ## Instructions that do not write memory -/
+
+/-- Two states with the same memory show every address space alike. -/
+theorem view_of_mem (s t : RiscV.State) (h : t.mem = s.mem) (satp va : Nat) :
+    view t satp va = view s satp va := by
+  have hb : (a : Nat) → t.byte a = s.byte a := fun a => by
+    unfold RiscV.State.byte
+    rw [h]
+  have hr : (a n : Nat) → t.read a n = s.read a n := fun a n =>
+    RiscV.read_congr n s t a (fun k _ => hb (a + k))
+  rw [view_eq, view_eq, walk_congr s t satp va .load (hr _ 4) (hr _ 4)]
+  exact view_congr s t _ (optAll_imp (fun _ => True) _ _ (fun qa _ => hb qa)
+    (optAll_imp _ _ _ (fun _ _ => True.intro) (walk_lt s satp va .load)))
+
+theorem absMem_of_mem (s t : RiscV.State) (h : t.mem = s.mem) (satp : Nat) :
+    absMem t satp = absMem s satp :=
+  funext (fun va => absMem_congr s t satp va (view_of_mem s t h satp va))
+
+/-- A load writes a register and the pc, not memory. -/
+theorem load_mem (s : RiscV.State) (pa : Nat) (wd : RiscV.Width) (u : Bool) (rd rs1 off : Nat) :
+    (memExec s pa (.load wd u rd rs1 off)).mem = s.mem
+    unfolding memExec RiscV.State.setReg := rfl
+
+/-- A paged load leaves the memory of every process as it was. -/
+theorem step_load_isolated (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (u : Bool)
+    (rd rs1 off : Nat) (satp : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .load = some pa) (hdev : isDevice pa = false) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
+    unfolding memAccess Happens := by
+  rw [step_paged_mem m ppc (RiscV.add (m.cpu.reg rs1) off) pa .load (.load wd u rd rs1 off) hp hv hf hd rfl ht hdev]
+  exact absMem_of_mem m.cpu _ (load_mem m.cpu pa wd u rd rs1 off) satp
+
+/-- An instruction with no memory access changes registers and the pc
+only. -/
+theorem execute_mem (s : RiscV.State) (i : RiscV.Instr) (h : memAccess s i = none) :
+    (RiscV.execute s i).mem = s.mem unfolding RiscV.execute RiscV.State.setReg memAccess := by
+  cases i <;> first | rfl | contradiction
+
+/-- A paged instruction with no memory access, other than `ecall` and
+`ebreak`, leaves the memory of every process as it was. -/
+theorem step_plain_isolated (m : Machine) (ppc : Nat) (i : RiscV.Instr) (satp : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some i) (hm : memAccess m.cpu i = none)
+    (he : i ≠ .ecall) (hb : i ≠ .ebreak) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
+    unfolding Happens := by
+  rw [step_paged_plain m ppc i hp hv hf hd hm he hb]
+  exact absMem_of_mem m.cpu _ (execute_mem m.cpu i hm) satp
+
+/-! ## Any write confined to a frame -/
+
+/-- `t` differs from `s` at most in the `n` bytes from `pa`. -/
+def WritesOnly (s t : RiscV.State) (pa n : Nat) : Prop :=
+  (b : Nat) → ((k : Nat) → k < n → ¬(RiscV.wrap (pa + k) = RiscV.wrap b)) → t.byte b = s.byte b
+
+theorem writesOnly_write (s : RiscV.State) (pa v n : Nat) :
+    WritesOnly s (s.write pa v n) pa n unfolding WritesOnly :=
+  fun b hb => RiscV.write_byte_other n s pa v b hb
+
+/-- `t` has the memory of `u`, which writes only those bytes. -/
+theorem writesOnly_of_mem (s u t : RiscV.State) (pa n : Nat) (h : t.mem = u.mem)
+    (hu : WritesOnly s u pa n) : WritesOnly s t pa n unfolding WritesOnly := fun b hb => by
+  have e := hu b hb
+  have tb : t.byte b = u.byte b := by
+    unfold RiscV.State.byte
+    rw [h]
+  rw [tb]
+  exact e
+
+theorem writesOnly_same (s t : RiscV.State) (pa n : Nat) (h : t.mem = s.mem) :
+    WritesOnly s t pa n unfolding WritesOnly := fun b _ => by
+  unfold RiscV.State.byte
+  rw [h]
+
+theorem read_other_of_writes (s t : RiscV.State) (pa n a : Nat) (hw : WritesOnly s t pa n)
+    (hpa : pa < 4294967296) (hin : pa % 4096 + n ≤ 4096)
+    (ha : a < 4294967296) (hal : a % 4096 ≤ 4092) (hf : ¬(a / 4096 = pa / 4096)) :
+    t.read a 4 = s.read a 4 unfolding WritesOnly :=
+  RiscV.read_congr 4 s t a (fun k hk =>
+    hw (a + k) (fun j hj => frame_ne2 pa a j k hpa ha (by omega) (by omega) (fun e => hf e.symm)))
+
+/-- A write confined to a frame of `p` keeps every other process `q`
+that owns its frames: the same abstract memory, and still the owner. -/
+theorem other_of_writes (s t : RiscV.State) (L : Layout) (p q pa n : Nat)
+    (hw : WritesOnly s t pa n) (hpa32 : pa < 4294967296) (hin : pa % 4096 + n ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns s L q) (hpq : q ≠ p) :
+    absMem t (L.satp q) = absMem s (L.satp q) ∧ Owns t L q unfolding Owns WritesOnly := by
+  have walks : (va : Nat) → walk t (L.satp q) va .load = walk s (L.satp q) va .load ∧
+      t.read (l1Addr (L.satp q) va) 4 = s.read (l1Addr (L.satp q) va) 4 := fun va => by
+    obtain ⟨a1, a0, _⟩ := hq va
+    have e1 := read_other_of_writes s t pa n _ hw hpa32 hin (l1Addr_lt _ va) (l1Addr_aligned _ va)
+      (owned_ne L _ _ p q a1 hpa hpq)
+    have e0 := read_other_of_writes s t pa n _ hw hpa32 hin (l0Addr_lt _ va) (l0Addr_aligned _ va)
+      (owned_ne L _ _ p q a0 hpa hpq)
+    exact ⟨walk_congr s t (L.satp q) va .load e1 e0, e1⟩
+  refine ⟨funext (fun va => ?_), fun va => ?_⟩
+  · obtain ⟨_, _, ad⟩ := hq va
+    apply absMem_congr s t (L.satp q) va
+    rw [view_eq, view_eq, (walks va).1]
+    have hb := optAll_and _ _ _ (walk_lt s (L.satp q) va .load) ad
+    exact view_congr s t _ (optAll_imp _ _ _ (fun qa hq2 => hw qa (fun k hk =>
+      frame_ne pa qa k hpa32 hq2.1 (by omega) (fun e => owned_ne L _ _ p q hq2.2 hpa hpq e.symm))) hb)
+  · obtain ⟨a1, a0, ad⟩ := hq va
+    refine ⟨a1, ?_, ?_⟩
+    · rw [(walks va).2]
+      exact a0
+    · rw [(walks va).1]
+      exact ad
+
+/-! ## Atomic instructions -/
+
+/-- `lr.w` reads: memory is unchanged. -/
+theorem lr_mem (s : RiscV.State) (pa rd rs1 : Nat) : (memExec s pa (.lr rd rs1)).mem = s.mem
+    unfolding memExec RiscV.State.setReg := rfl
+
+/-- `amo*.w` writes the word at `pa` only. -/
+theorem amo_writes (s : RiscV.State) (pa : Nat) (op : RiscV.AmoOp) (rd rs1 rs2 : Nat) :
+    WritesOnly s (memExec s pa (.amo op rd rs1 rs2)) pa 4 unfolding memExec RiscV.State.setReg :=
+  writesOnly_of_mem s (s.write pa (RiscV.amoop op (s.read pa 4) (s.reg rs2)) 4)
+    (memExec s pa (.amo op rd rs1 rs2)) pa 4 rfl
+    (writesOnly_write s pa _ 4)
+
+/-- `sc.w` writes the word at `pa`, or nothing. -/
+theorem sc_writes (s : RiscV.State) (pa rd rs1 rs2 : Nat) (o : Option Nat) (ho : s.resv = o) :
+    WritesOnly s (memExec s pa (.sc rd rs1 rs2)) pa 4 unfolding memExec RiscV.State.setReg := by
+  cases o with
+  | none =>
+    have e : memExec s pa (.sc rd rs1 rs2) = { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none } := by
+      show (match s.resv with
+        | some r =>
+          if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none }
+          else { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }
+        | none => { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }) = _
+      rw [ho]
+    rw [e]
+    exact writesOnly_same s { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none } pa 4 rfl
+  | some r =>
+    have e : memExec s pa (.sc rd rs1 rs2) =
+        (if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none }
+         else { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }) := by
+      show (match s.resv with
+        | some r =>
+          if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none }
+          else { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }
+        | none => { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }) = _
+      rw [ho]
+    rw [e]
+    cases r == pa with
+    | true =>
+      exact writesOnly_of_mem s (s.write pa (s.reg rs2) 4) { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none } pa 4 rfl
+        (writesOnly_write s pa _ 4)
+    | false => exact writesOnly_same s { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none } pa 4 rfl
+
+/-- Isolation for any paged memory instruction whose write stays within a
+frame of the running process `p` (a store, `sc.w`, `amo*.w`; `lr.w` and
+loads write nothing): every other process `q` keeps its abstract memory
+and its frames. -/
+theorem step_mem_isolated (m : Machine) (L : Layout) (p q ppc va pa n : Nat) (acc : Access)
+    (i : RiscV.Instr) (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some i)
+    (hm : memAccess m.cpu i = some (va, acc)) (ht : translate m va acc = some pa)
+    (hdev : isDevice pa = false)
+    (hw : WritesOnly m.cpu (memExec m.cpu pa i) pa n) (hin : pa % 4096 + n ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns m.cpu L q) (hpq : q ≠ p) :
+    Happens (fun m' => absMem m'.cpu (L.satp q) = absMem m.cpu (L.satp q) ∧ Owns m'.cpu L q)
+      (Platform.step m) unfolding Happens := by
+  rw [step_paged_mem m ppc va pa acc i hp hv hf hd hm ht hdev]
+  exact other_of_writes m.cpu _ L p q pa n hw (translate_lt m va pa acc ht) hin hpa hq hpq
+
+/-! ## Traps -/
+
+/-- Same memory: every process keeps its abstract memory and its frames. -/
+theorem other_of_mem (s t : RiscV.State) (L : Layout) (q : Nat) (h : t.mem = s.mem)
+    (hq : Owns s L q) : absMem t (L.satp q) = absMem s (L.satp q) ∧ Owns t L q unfolding Owns := by
+  have hb : (a : Nat) → t.byte a = s.byte a := fun a => by
+    unfold RiscV.State.byte
+    rw [h]
+  have hr : (a n : Nat) → t.read a n = s.read a n := fun a n =>
+    RiscV.read_congr n s t a (fun k _ => hb (a + k))
+  refine ⟨absMem_of_mem s t h (L.satp q), fun va => ?_⟩
+  obtain ⟨a1, a0, ad⟩ := hq va
+  refine ⟨a1, ?_, ?_⟩
+  · rw [hr (l1Addr (L.satp q) va) 4]
+    exact a0
+  · rw [walk_congr s t (L.satp q) va .load (hr _ 4) (hr _ 4)]
+    exact ad
+
+theorem trapWith_mem (m : Machine) (c : Nat) : (trapWith m c).cpu.mem = m.cpu.mem
+    unfolding trapWith := rfl
+
+theorem pageFault_mem (m : Machine) (acc : Access) (va : Nat) :
+    (pageFault m acc va).cpu.mem = m.cpu.mem unfolding pageFault trapWith := rfl
+
+/-- A step whose machine keeps its memory keeps every process. -/
+theorem happens_mem (m : Machine) (o : Option Machine) (L : Layout) (q : Nat) (hq : Owns m.cpu L q)
+    (h : Happens (fun m' => m'.cpu.mem = m.cpu.mem) o) :
+    Happens (fun m' => absMem m'.cpu (L.satp q) = absMem m.cpu (L.satp q) ∧ Owns m'.cpu L q) o :=
+  happens_mono o _ _ h (fun m' e => other_of_mem m.cpu m'.cpu L q e hq)
+
+/-- An interrupt that is due: the trap writes no memory. -/
+theorem step_pending_mem (m : Machine) (hp : pending m = true) :
+    Happens (fun m' => m'.cpu.mem = m.cpu.mem) (Platform.step m)
+    unfolding Platform.step Happens trap trapWith := by
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (if pending m then some (trap m) else if paged m then pagedStep m else
+      match RiscV.decode (m.cpu.read m.cpu.pc 4) with
+      | some i => isaStep m i
+      | none => privStep m (m.cpu.read m.cpu.pc 4))
+  rw [hp]
+  exact rfl
+
+/-- A fetch page fault writes no memory. -/
+theorem step_fetch_fault_mem (m : Machine) (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = none) :
+    Happens (fun m' => m'.cpu.mem = m.cpu.mem) (Platform.step m)
+    unfolding Platform.step pagedStep plainStep Happens pageFault trapWith := by
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (if pending m then some (trap m) else if paged m then pagedStep m else
+      match RiscV.decode (m.cpu.read m.cpu.pc 4) with
+      | some i => isaStep m i
+      | none => privStep m (m.cpu.read m.cpu.pc 4))
+  rw [hp, hv]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match translate m m.cpu.pc .fetch with
+    | none => some (pageFault m .fetch m.cpu.pc)
+    | some ppc =>
+      match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hf]
+  exact rfl
+
+/-- A data page fault writes no memory. -/
+theorem step_data_fault_mem (m : Machine) (ppc : Nat) (i : RiscV.Instr)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some i) (va : Nat) (acc : Access)
+    (hm : memAccess m.cpu i = some (va, acc)) (ht : translate m va acc = none) :
+    Happens (fun m' => m'.cpu.mem = m.cpu.mem) (Platform.step m)
+    unfolding Platform.step pagedStep plainStep Happens pageFault trapWith := by
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (if pending m then some (trap m) else if paged m then pagedStep m else
+      match RiscV.decode (m.cpu.read m.cpu.pc 4) with
+      | some i => isaStep m i
+      | none => privStep m (m.cpu.read m.cpu.pc 4))
+  rw [hp, hv]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match translate m m.cpu.pc .fetch with
+    | none => some (pageFault m .fetch m.cpu.pc)
+    | some ppc =>
+      match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hf]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hd]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hm]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 })
+  rw [ht]
+  exact rfl
+
+/-- A user access to a device faults, writing no memory. -/
+theorem step_device_fault_mem (m : Machine) (ppc : Nat) (i : RiscV.Instr)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some i) (va pa : Nat) (acc : Access)
+    (hm : memAccess m.cpu i = some (va, acc)) (ht : translate m va acc = some pa)
+    (hdev : isDevice pa = true) :
+    Happens (fun m' => m'.cpu.mem = m.cpu.mem) (Platform.step m)
+    unfolding Platform.step pagedStep plainStep Happens pageFault trapWith := by
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (if pending m then some (trap m) else if paged m then pagedStep m else
+      match RiscV.decode (m.cpu.read m.cpu.pc 4) with
+      | some i => isaStep m i
+      | none => privStep m (m.cpu.read m.cpu.pc 4))
+  rw [hp, hv]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match translate m m.cpu.pc .fetch with
+    | none => some (pageFault m .fetch m.cpu.pc)
+    | some ppc =>
+      match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hf]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hd]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hm]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 })
+  rw [ht]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (if isDevice pa then some (trapWith m (accessCause i))
+     else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 })
+  rw [hdev]
+  exact rfl
+
+/-- `ecall` from user mode traps to the kernel, writing no memory. -/
+theorem step_ecall_mem (m : Machine) (ppc : Nat) (i : RiscV.Instr)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some i) (he : i = .ecall) :
+    Happens (fun m' => m'.cpu.mem = m.cpu.mem) (Platform.step m)
+    unfolding Platform.step pagedStep plainStep Happens pageFault trapWith memAccess := by
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (if pending m then some (trap m) else if paged m then pagedStep m else
+      match RiscV.decode (m.cpu.read m.cpu.pc 4) with
+      | some i => isaStep m i
+      | none => privStep m (m.cpu.read m.cpu.pc 4))
+  rw [hp, hv]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match translate m m.cpu.pc .fetch with
+    | none => some (pageFault m .fetch m.cpu.pc)
+    | some ppc =>
+      match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hf]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match RiscV.decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  rw [hd]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem)
+    (match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i)
+  have hm : memAccess m.cpu i = none := by
+    rw [he]
+  rw [hm]
+  show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem) (plainStep m i)
+  rw [he]
+  exact rfl
+
+end Leeos.Refine

@@ -1,0 +1,5 @@
+[package]
+name = "leeos"
+version = "0.1.0"
+description = "An operating system for RISC-V 64 written in Lee and proved correct in Lee"
+main = "src/Leeos.lee"

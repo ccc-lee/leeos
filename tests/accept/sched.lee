@@ -1,0 +1,15 @@
+-- The round-robin policy and the system call decisions (src/Leeos/Sched.lee,
+-- src/Leeos/Syscall.lee).
+import Leeos.Sched
+import Leeos.Syscall
+
+open Leeos
+
+example : Sched.next 0 6 3 = 1 unfolding Sched.next Sched.go Sched.isAlive := rfl
+example : Sched.next 2 6 3 = 1 unfolding Sched.next Sched.go Sched.isAlive := rfl
+example : Sched.next 1 0 3 = 3 unfolding Sched.next Sched.go Sched.isAlive := rfl
+
+example (c a n : Nat) (h : Sched.next c a n < n) : Sched.isAlive a (Sched.next c a n) = true :=
+  Sched.next_alive c a n h
+
+example (a : Syscall.Action) : Syscall.decode a.code = a := Syscall.decode_code a

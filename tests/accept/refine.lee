@@ -1,0 +1,100 @@
+-- Refinement ① for isolation: on the Sv32 machine, a store by process `p`
+-- inside a frame it owns leaves the abstract memory of every other
+-- process that owns its frames unchanged, as `Leeos.step_other` says of the
+-- specification.
+import Leeos.Refine
+
+open Leeos.Refine
+open Platform
+
+/-- With frames owned by process id `f / 1024` (1024 frames each, 4 MiB
+per process), a store by process 1 into its own region leaves process 2's
+memory as it was. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    (match Platform.step m with
+     | some m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2)
+     | none => False) :=
+  step_store_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc pa wd rs1 rs2 off hp hv hf hd ht hdev hin
+    hpa h2 (by decide)
+
+/-- Ownership is kept by the store, so the isolation theorem applies
+again at the next step. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
+  step_store_owns m ⟨satp, fun f => f / 1024⟩ 1 2 ppc pa wd rs1 rs2 off hp hv hf hd ht hdev hin
+    hpa h2 (by decide)
+
+/-- A paged load, and any paged instruction with no memory access, leaves
+the memory of every process as it was. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (u : Bool) (rd rs1 off satp : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .load = some pa) (hdev : isDevice pa = false) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m) :=
+  step_load_isolated m ppc pa wd u rd rs1 off satp hp hv hf hd ht hdev
+
+example (m : Machine) (ppc rd rs1 imm satp : Nat) (op : RiscV.AluOp)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.opimm op rd rs1 imm)) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
+    unfolding memAccess :=
+  step_plain_isolated m ppc _ satp hp hv hf hd rfl (fun e => by cases e) (fun e => by cases e)
+
+/-- Atomics: `sc.w` (whether it succeeds or not) and `amo*.w` inside a
+frame of process 1 keep process 2's memory and frames. -/
+example (m : Machine) (ppc pa rd rs1 rs2 : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.sc rd rs1 rs2))
+    (ht : translate m (m.cpu.reg rs1) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + 4 ≤ 4096) (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) unfolding memAccess :=
+  step_mem_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc _ pa 4 .store _ hp hv hf hd rfl ht hdev
+    (sc_writes m.cpu pa rd rs1 rs2 m.cpu.resv rfl) hin hpa h2 (by decide)
+
+example (m : Machine) (ppc pa rd rs1 rs2 : Nat) (op : RiscV.AmoOp) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.amo op rd rs1 rs2))
+    (ht : translate m (m.cpu.reg rs1) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + 4 ≤ 4096) (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) unfolding memAccess :=
+  step_mem_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc _ pa 4 .store _ hp hv hf hd rfl ht hdev
+    (amo_writes m.cpu pa op rd rs1 rs2) hin hpa h2 (by decide)
+
+/-- Traps write no memory: an interrupt that is due, a page fault, a
+device access from user mode, `ecall`. Every process keeps its memory and
+its frames. -/
+example (m : Machine) (satp : Nat → Nat) (hp : pending m = true)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
+  happens_mem m _ ⟨satp, fun f => f / 1024⟩ 2 h2 (step_pending_mem m hp)
+
+example (m : Machine) (ppc : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some .ecall)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
+  happens_mem m _ ⟨satp, fun f => f / 1024⟩ 2 h2 (step_ecall_mem m ppc .ecall hp hv hf hd rfl)
