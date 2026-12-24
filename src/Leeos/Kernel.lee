@@ -1,0 +1,268 @@
+/-! The kernel's `IO` shell: memory, processes, the trap loop.
+
+Decisions are pure functions (`Leeos.Vm` for page tables and frames,
+`Leeos.Sched` for scheduling, `Leeos.Syscall`-style policies); this file
+carries them out on the machine: it keeps the kernel state, stores
+page-table words into physical memory, and runs processes with
+`Machine.run`, which returns when the process traps. The kernel never
+runs with interrupts enabled, so nothing here is ever interrupted. -/
+import Std.TreeMap
+import Std.Raw
+import Leeos.Vm
+import Leeos.Sched
+import Leeos.Machine
+
+namespace Leeos.Kernel
+
+open Leeos.Vm
+
+/-! ## Contexts (`runtime/trap.S`) -/
+
+def ctxSize : Nat := 69 * 8
+def slotPc : Nat := 32
+def slotSatp : Nat := 33
+def slotStval : Nat := 34
+
+@[trusted]
+def getReg (ctx r : Nat) : IO Nat := Raw.load64 (ctx + 8 * r)
+
+@[trusted]
+def setReg (ctx r v : Nat) : IO Unit := Raw.store64 (ctx + 8 * r) v
+
+/-! ## Memory -/
+
+/-- The frames and the kernel's copy of every page-table word it wrote
+(the tables' other words are zero). -/
+structure Mem where
+  frames : Frames
+  pt : TreeMap Nat Nat
+
+def Mem.rd (m : Mem) (a : Nat) : Nat := m.pt.getD a 0
+
+/-- Carries out a page-table change: zero the fresh frames, store the
+words. -/
+@[trusted]
+def Mem.commit (m : Mem) (o : Out) : IO Mem := do
+  for p in o.fresh do
+    let _ ← Machine.zero (UInt64.ofNat (p * page)) (UInt64.ofNat page)
+  for (a, v) in o.writes do
+    Raw.store64 a v
+  pure ⟨o.frames, o.writes.foldl (fun t av => t.insert av.1 av.2) m.pt⟩
+
+/-- A zeroed frame. -/
+@[trusted]
+def Mem.allocPage (m : Mem) : IO (Option (Nat × Mem)) := do
+  match m.frames.alloc with
+  | none => pure none
+  | some (p, fr) =>
+    let _ ← Machine.zero (UInt64.ofNat (p * page)) (UInt64.ofNat page)
+    pure (some (p, { m with frames := fr }))
+
+/-- Maps a new zeroed frame at `va` with `perm`; the frame. -/
+def Mem.mapNew (m : Mem) (root va perm : Nat) : IO (Option (Nat × Mem)) := do
+  match ← m.allocPage with
+  | none => pure none
+  | some (p, m1) =>
+    match map m1.rd root va p perm m1.frames with
+    | none => pure none
+    | some o => pure (some (p, ← m1.commit o))
+
+/-- A new address space (its root frame). -/
+def Mem.newSpace (m : Mem) : IO (Option (Nat × Mem)) := do
+  match Vm.newSpace m.frames with
+  | none => pure none
+  | some (root, o) => pure (some (root, ← m.commit o))
+
+/-- Frees an address space: its user frames and its tables (forgetting
+their words). -/
+def Mem.freeSpace (m : Mem) (root : Nat) : Mem :=
+  let users := (userPages m.rd root).map (fun vp => vp.2)
+  let tables := tableFrames m.rd root
+  let pt := tables.foldl (fun t p => (List.range 512).foldl (fun t i => t.erase (p * page + i * 8)) t) m.pt
+  ⟨(users ++ tables).foldl Frames.release m.frames, pt⟩
+
+/-- The physical address of user address `va` in the space at `root`,
+if it is mapped with permission bit `need` (and `U`). -/
+def Mem.phys (m : Mem) (root va need : Nat) : Option Nat :=
+  match lookup m.rd root va with
+  | none => none
+  | some e =>
+    if Rv64.pteBit e 4 && e / need % 2 == 1 then some (Rv64.ptePpn e * page + va % page) else none
+
+/-! ## Processes -/
+
+inductive PState where
+  | ready
+  /-- Exited with this code, not yet waited for. -/
+  | zombie (code : Nat)
+  /-- Waiting for a child to exit. -/
+  | waiting
+  deriving BEq, Repr
+
+structure Proc where
+  pid : Nat
+  parent : Nat
+  root : Nat
+  ctx : Nat
+  /-- The end of the user heap (`sbrk`). -/
+  brk : Nat
+  state : PState
+
+structure KState where
+  mem : Mem
+  procs : List Proc
+  /-- Index of the running process in `procs`. -/
+  cur : Nat
+  nextPid : Nat
+  quantum : Nat
+  /-- How many times the kernel switched between processes. -/
+  switches : Nat
+
+instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0⟩⟩
+
+def KState.alive (k : KState) : Nat :=
+  (List.range k.procs.length).foldl (fun acc i =>
+    match k.procs.get? i with
+    | some p => if p.state == .ready then acc + 2 ^ i else acc
+    | none => acc) 0
+
+def KState.setProc (k : KState) (i : Nat) (p : Proc) : KState := { k with procs := k.procs.set i p }
+
+/-! ## Loading code -/
+
+/-- Stores 32-bit words at physical address `a` (two per 64-bit store). -/
+@[trusted]
+def storeWords (a : Nat) : List Nat → IO Unit
+  | [] => pure ()
+  | [w] => do
+    Raw.store64 a w
+  | w :: v :: ws => do
+    Raw.store64 a (w + v * 4294967296)
+    storeWords (a + 8) ws
+
+def chunks (n : Nat) (xs : List Nat) : List (List Nat) :=
+  if h : n = 0 then [xs] else
+  (List.range ((xs.length + n - 1) / n)).map (fun i => (xs.drop (i * n)).take n)
+
+/-- Maps pages for `words` at `va` (read, execute, user) and stores them,
+a page (1024 words) at a time. -/
+def loadPages (root va : Nat) : (m : Mem) → List (List Nat) → IO (Option Mem)
+  | m, [] => pure (some m)
+  | m, c :: cs => do
+    match ← m.mapNew root va (fR + fX + fU) with
+    | none => pure none
+    | some (p, m') =>
+      storeWords (p * page) c
+      loadPages root (va + page) m' cs
+
+def loadCode (m : Mem) (root va : Nat) (words : List Nat) : IO (Option Mem) := do
+  let r ← loadPages root va m (chunks 1024 words)
+  let _ ← Machine.fenceI
+  pure r
+
+/-- A process running `words` (machine code at `userBase`), with one
+stack page below `userTop`. -/
+@[trusted]
+def spawnCode (k : KState) (parent : Nat) (words : List Nat) : IO (Option KState) := do
+  match ← k.mem.newSpace with
+  | none => pure none
+  | some (root, m1) =>
+    match ← loadCode m1 root userBase words with
+    | none => pure none
+    | some m2 =>
+      match ← m2.mapNew root (userTop - page) (fR + fW + fU) with
+      | none => pure none
+      | some (_, m3) =>
+        let ctx ← Raw.alloc ctxSize
+        let _ ← Machine.zero (UInt64.ofNat ctx) (UInt64.ofNat ctxSize)
+        setReg ctx 2 userTop
+        setReg ctx slotPc userBase
+        setReg ctx slotSatp (satp root)
+        let p : Proc := ⟨k.nextPid, parent, root, ctx, userBase + 4096 * 1024, .ready⟩
+        pure (some { k with mem := m3, procs := k.procs ++ [p], nextPid := k.nextPid + 1 })
+
+/-! ## The trap loop -/
+
+def causeTimer : Nat := 9223372036854775813   -- 2^63 + 5
+def causeEcall : Nat := 8
+
+/-- What a system call asks for. -/
+inductive Act where
+  | resume (v : Nat)
+  | exit (code : Nat)
+  | yield
+  | kill
+
+/-- Ends process `i` with `code`. -/
+def KState.finish (k : KState) (i code : Nat) : KState :=
+  match k.procs.get? i with
+  | none => k
+  | some p => k.setProc i { p with state := .zombie code }
+
+/-- Picks the next process after `i`, or none. -/
+def KState.pick (k : KState) (i : Nat) : Option Nat :=
+  let n := Sched.next i k.alive k.procs.length
+  if n < k.procs.length then some n else none
+
+/-- The system calls of v0.4: 1 putc a0, 2 exit a0, 3 getpid, 4 yield. -/
+def sysAct (pid num a0 : Nat) : Act :=
+  if num == 1 then .resume 0
+  else if num == 2 then .exit a0
+  else if num == 3 then .resume pid
+  else if num == 4 then .yield
+  else .kill
+
+@[trusted]
+def putc (c : Nat) : IO Unit := do
+  let s := String.singleton (Char.ofNat (c % 256))
+  IO.print s
+
+mutual
+
+/-- Switches to the next ready process after the current one, or stops. -/
+partial def switchNext (k : KState) : IO KState :=
+  match k.pick k.cur with
+  | none => pure k
+  | some n => loop { k with cur := n, switches := if n == k.cur then k.switches else k.switches + 1 }
+
+/-- Handles a system call of process `p` (the current one). -/
+partial def syscall (k : KState) (p : Proc) : IO KState := do
+  let num ← getReg p.ctx 17
+  let a0 ← getReg p.ctx 10
+  setReg p.ctx slotPc ((← getReg p.ctx slotPc) + 4)
+  if num == 1 then putc a0
+  match sysAct p.pid num a0 with
+  | .resume v =>
+    setReg p.ctx 10 v
+    loop k
+  | .exit code => switchNext (k.finish k.cur code)
+  | .yield => switchNext k
+  | .kill => switchNext (k.finish k.cur 255)
+
+/-- Runs the current process until it traps, and handles the trap. -/
+partial def runCur (k : KState) (p : Proc) : IO KState := do
+  let _ ← Machine.setTimer (UInt64.ofNat k.quantum)
+  let cause := (← Machine.run (UInt64.ofNat p.ctx)).toNat
+  if cause == causeTimer then switchNext k
+  else if cause == causeEcall then syscall k p
+  else
+    let tval ← getReg p.ctx slotStval
+    let pc ← getReg p.ctx slotPc
+    IO.println s!"\nleeos: pid {p.pid} killed: scause {cause} stval {tval} pc {pc}"
+    switchNext (k.finish k.cur (256 + cause))
+
+/-- Runs processes until none is ready. -/
+partial def loop (k : KState) : IO KState :=
+  match k.procs.get? k.cur with
+  | none => pure k
+  | some p => if p.state == .ready then runCur k p else switchNext k
+
+end
+
+/-- The initial kernel state: every frame free, no process. -/
+def boot (quantum : Nat) : IO KState := do
+  let a ← Machine.framesStart
+  let b ← Machine.framesEnd
+  pure ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0⟩
+
+end Leeos.Kernel

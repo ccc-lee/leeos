@@ -94,3 +94,34 @@ uint64_t leeos_halt(uint64_t code) {
     _exit((int)code);
     return 0;
 }
+
+/* ---- user mode ---- */
+
+/* Arms the supervisor timer (Sstc) `delta` ticks from now and enables its
+   interrupt; it is taken only in user mode. 0 disarms it. */
+uint64_t leeos_set_timer(uint64_t delta) {
+    uint64_t t;
+    __asm__ volatile("rdtime %0" : "=r"(t));
+    __asm__ volatile("csrw 0x14d, %0" ::"r"(delta ? t + delta : ~0ULL)); /* stimecmp */
+    __asm__ volatile("csrs sie, %0" ::"r"(1 << 5));
+    return 0;
+}
+
+/* Byte operations on physical memory (kernel addresses), for speed. */
+uint64_t leeos_zero(uint64_t addr, uint64_t n) {
+    uint8_t *p = (uint8_t *)addr;
+    for (uint64_t i = 0; i < n; i++) p[i] = 0;
+    return 0;
+}
+
+uint64_t leeos_copy(uint64_t dst, uint64_t src, uint64_t n) {
+    uint8_t *d = (uint8_t *)dst, *s = (uint8_t *)src;
+    for (uint64_t i = 0; i < n; i++) d[i] = s[i];
+    return 0;
+}
+
+/* fence.i after writing code into a process's pages. */
+uint64_t leeos_fence_i(void) {
+    __asm__ volatile(".word 0x0000100f" ::: "memory"); /* fence.i */
+    return 0;
+}

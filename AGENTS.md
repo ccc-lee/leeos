@@ -8,6 +8,7 @@ Lee is not Lean: read `/Users/Shared/ccc/2027/lee/skills/lee/SKILL.md` (or the i
 - `kernel/Main.lee` the bootable kernel; `runtime/` its mechanism (M-mode firmware, S-mode trap entry and context
   switch in assembly, newlib system calls, link script); `tools/build.sh` builds a kernel: `lee build --target
   riscv64-virt` with `LEE_TARGET_CC=tools/cc.sh`, which swaps Lee's `runtime/virt` for leeos's `runtime/`.
+- `qemu/` kernel tests booted on QEMU (`tools/qemu-test.sh`; not under `tests/`, which `lee test` runs on the host).
 - `user/` user programs in Lee and their runtime.
 - Models of the machine stay in Lee (`import Models.Rv64`, `Models.Platform`, `Models.RiscV`): use them, don't copy them.
 

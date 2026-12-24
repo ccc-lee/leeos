@@ -1,6 +1,6 @@
 #!/bin/sh
 # Boots each kernel test on QEMU `virt` and checks its output:
-#   tools/qemu-test.sh tests/qemu/X.lee ...
+#   tools/qemu-test.sh qemu/X.lee ...
 # A test is a kernel (built by tools/build.sh). Its comment lines say:
 #   -- expect: TEXT   this line must appear in the console output (in order; other lines may come between)
 #   -- input: TEXT    a line typed on the console (all of them, in order)

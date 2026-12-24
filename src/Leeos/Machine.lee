@@ -33,3 +33,28 @@ opaque fence : IO UInt64
 opaque halt (code : UInt64) : IO UInt64
 
 end Leeos.Machine
+
+namespace Leeos.Machine
+
+/-- Runs the process whose context is at `ctx` in user mode until it
+traps; returns `scause` (`runtime/trap.S` describes the context). -/
+@[extern_c "leeos_run"]
+opaque run (ctx : UInt64) : IO UInt64
+
+/-- Arms the timer `delta` ticks from now (0 disarms it). -/
+@[extern_c "leeos_set_timer"]
+opaque setTimer (delta : UInt64) : IO UInt64
+
+/-- Zeroes `n` bytes at physical address `a`. -/
+@[extern_c "leeos_zero"]
+opaque zero (a n : UInt64) : IO UInt64
+
+/-- Copies `n` bytes from `src` to `dst` (physical addresses). -/
+@[extern_c "leeos_copy"]
+opaque copy (dst src n : UInt64) : IO UInt64
+
+/-- `fence.i`. -/
+@[extern_c "leeos_fence_i"]
+opaque fenceI : IO UInt64
+
+end Leeos.Machine

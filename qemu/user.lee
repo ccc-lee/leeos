@@ -1,0 +1,70 @@
+-- User mode under Sv39, decided in Lee (src/Leeos/Kernel.lee): each
+-- process has its own page table (code at 0x40000000, a stack page below
+-- 0x80000000), the kernel switches `satp` and registers with
+-- `Machine.run`, the timer preempts busy processes, and the round-robin
+-- policy (`Sched.next`) picks the next. Process 3 asks for its pid; process
+-- 4 tries to read the kernel's memory (mapped without U) and is killed
+-- with a load page fault (scause 13).
+-- expect: leeos: 4 processes
+-- expect: pid 4 killed: scause 13 stval 2147483648
+-- expect: pid 1: exit 7
+-- expect: pid 2: exit 7
+-- expect: pid 3: exit 3
+-- expect: pid 4: exit 269
+-- expect: preempted: true
+-- expect: frames back: true
+import Leeos.Kernel
+import Compiler.Rv
+
+open Leeos Leeos.Kernel Rv
+
+def t0 : Nat := 5
+def t1 : Nat := 6
+def s1 : Nat := 9
+def a0 : Nat := 10
+def a7 : Nat := 17
+def s2 : Nat := 18
+def s3 : Nat := 19
+
+/-- Prints `c` three times with a long busy wait before each, then exits
+with 7. -/
+def busy (c : Nat) : List Asm :=
+  [addi s2 0 3,
+   .lab 0, addi s3 0 1, .raw (Rv64.slli s3 s3 21),
+   .lab 1, subi s3 s3 1, .br .bne s3 0 1,
+   addi a0 0 c, addi a7 0 1, .ins .ecall,
+   subi s2 s2 1, .br .bne s2 0 0,
+   addi a0 0 7, addi a7 0 2, .ins .ecall]
+
+/-- getpid, print '0' + pid, exit with the pid. -/
+def whoami : List Asm :=
+  [addi a7 0 3, .ins .ecall, addi s1 a0 0, addi a0 a0 48, addi a7 0 1, .ins .ecall,
+   addi a0 s1 0, addi a7 0 2, .ins .ecall]
+
+/-- Loads from 0x80000000, the kernel's memory. -/
+def snoop : List Asm :=
+  [addi t0 0 1, .raw (Rv64.slli t0 t0 31), .raw (Rv64.ld t1 t0 0), addi a7 0 2, .ins .ecall]
+
+def spawnAll (k : KState) : List (List Asm) → IO KState
+  | [] => pure k
+  | c :: cs => do
+    match ← spawnCode k 0 (assemble c) with
+    | none => do
+      IO.println "spawn failed"
+      pure k
+    | some k' => spawnAll k' cs
+
+def main : IO Unit := do
+  let k0 ← boot 20000
+  let free0 := k0.mem.frames.avail
+  let k ← spawnAll k0 [busy 65, busy 66, whoami, snoop]
+  IO.println s!"leeos: {k.procs.length} processes"
+  let k ← loop k
+  IO.println ""
+  for p in k.procs do
+    match p.state with
+    | .zombie c => IO.println s!"pid {p.pid}: exit {c}"
+    | _ => IO.println s!"pid {p.pid}: not finished"
+  IO.println s!"preempted: {decide (k.switches > 3)}"
+  let m := k.procs.foldl (fun m p => m.freeSpace p.root) k.mem
+  IO.println s!"frames back: {m.frames.avail == free0}"

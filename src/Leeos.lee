@@ -7,3 +7,4 @@ import Leeos.Sched
 import Leeos.Syscall
 import Leeos.Vm
 import Leeos.Machine
+import Leeos.Kernel
