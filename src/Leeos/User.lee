@@ -1,0 +1,39 @@
+/-! System calls for user programs written in Lee (built with
+`tools/build-user.sh`; the C side is `user/runtime/sys.c`). Output,
+input, the heap and exit go through newlib (`IO.println`, …); these are
+leeos's own calls (`Leeos.Abi`). -/
+namespace Leeos.User
+
+/-- A system call: number, three arguments, result. -/
+@[extern_c "leeos_u_syscall"]
+opaque syscall (n a b c : UInt64) : IO UInt64
+
+/-- Starts the program `name` as a child; its pid, or 2^64 − 1. -/
+@[extern_c "leeos_u_spawn"]
+opaque spawnRaw (name : String) : IO UInt64
+
+/-- Waits for a child to exit: (pid, exit code), or `none` without
+children. -/
+@[extern_c "leeos_u_wait"]
+opaque waitRaw : IO UInt64
+
+@[extern_c "leeos_u_wait_code"]
+opaque lastCode : IO UInt64
+
+def err : Nat := 18446744073709551615
+
+def getpid : IO Nat := do pure (← syscall 3 0 0 0).toNat
+
+def yield : IO Unit := do
+  let _ ← syscall 4 0 0 0
+  pure ()
+
+def spawn (name : String) : IO (Option Nat) := do
+  let r := (← spawnRaw name).toNat
+  pure (if r == err then none else some r)
+
+def wait : IO (Option (Nat × Nat)) := do
+  let r := (← waitRaw).toNat
+  if r == err then pure none else pure (some (r, (← lastCode).toNat))
+
+end Leeos.User

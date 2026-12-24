@@ -1,0 +1,24 @@
+-- Process management from user mode: spawn children by name, wait for
+-- them, read their exit codes; spawning an unknown program fails, and
+-- `wait` without children returns none.
+import Leeos.User
+
+open Leeos
+
+def main : IO Unit := do
+  let pid ← User.getpid
+  IO.println s!"init: pid {pid}"
+  let a ← User.spawn "exit42"
+  let b ← User.spawn "hello"
+  let c ← User.spawn "nosuch"
+  IO.println s!"init: spawned {a} {b}, nosuch: {c}"
+  let mut got : List (Nat × Nat) := []
+  for _ in [0, 1] do
+    match ← User.wait with
+    | some r => got := r :: got
+    | none => IO.println "init: wait failed"
+  for (pid, code) in got.mergeSort (fun x y => x.1 < y.1) do
+    IO.println s!"init: child {pid} exited with {code}"
+  match ← User.wait with
+  | none => IO.println "init: no more children"
+  | some _ => IO.println "init: unexpected child"

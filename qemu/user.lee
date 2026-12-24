@@ -30,7 +30,7 @@ def s3 : Nat := 19
 with 7. -/
 def busy (c : Nat) : List Asm :=
   [addi s2 0 3,
-   .lab 0, addi s3 0 1, .raw (Rv64.slli s3 s3 21),
+   .lab 0, addi s3 0 1, .raw (Rv64.slli s3 s3 23),
    .lab 1, subi s3 s3 1, .br .bne s3 0 1,
    addi a0 0 c, addi a7 0 1, .ins .ecall,
    subi s2 s2 1, .br .bne s2 0 0,
@@ -55,7 +55,7 @@ def spawnAll (k : KState) : List (List Asm) → IO KState
     | some k' => spawnAll k' cs
 
 def main : IO Unit := do
-  let k0 ← boot 20000
+  let k0 ← boot 10000
   let free0 := k0.mem.frames.avail
   let k ← spawnAll k0 [busy 65, busy 66, whoami, snoop]
   IO.println s!"leeos: {k.procs.length} processes"
@@ -66,5 +66,4 @@ def main : IO Unit := do
     | .zombie c => IO.println s!"pid {p.pid}: exit {c}"
     | _ => IO.println s!"pid {p.pid}: not finished"
   IO.println s!"preempted: {decide (k.switches > 3)}"
-  let m := k.procs.foldl (fun m p => m.freeSpace p.root) k.mem
-  IO.println s!"frames back: {m.frames.avail == free0}"
+  IO.println s!"frames back: {k.mem.frames.avail == free0}"

@@ -10,6 +10,8 @@ def yield : Nat := 4      -- yield()
 def write : Nat := 5      -- write(fd, buf, n) → n
 def sbrk : Nat := 6       -- sbrk(inc) → the old end of the heap
 def read : Nat := 7       -- read(fd, buf, n) → bytes read
+def spawn : Nat := 8      -- spawn(name, len) → pid of the child running program `name`
+def wait : Nat := 9       -- wait(codeptr) → pid of an exited child (its code stored at codeptr if ≠ 0)
 
 def err : Nat := 18446744073709551615
 

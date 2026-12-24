@@ -18,7 +18,7 @@ for f in "$@"; do
   n=$(basename "$f" .lee)
   printf '%-16s' "$n"
   sed -n 's/^-- before: //p' "$f" > "$out/$n.before"
-  if ! sh "$out/$n.before" > "$out/$n.before.log" 2>&1; then
+  if ! sh -e "$out/$n.before" > "$out/$n.before.log" 2>&1; then
     echo "FAIL (before)"; tail -5 "$out/$n.before.log"; fail=1; continue
   fi
   if ! tools/build.sh "$f" "$out/$n" $(sed -n 's/^-- ffi: //p' "$f") > "$out/$n.build.log" 2>&1; then

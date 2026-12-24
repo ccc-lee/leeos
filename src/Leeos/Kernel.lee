@@ -144,8 +144,10 @@ structure KState where
   switches : Nat
   /-- How many stack pages were mapped on page faults. -/
   grown : Nat
+  /-- The programs a process may spawn: name, physical address, size. -/
+  progs : List (String × Nat × Nat)
 
-instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0⟩⟩
+instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0, []⟩⟩
 
 def KState.alive (k : KState) : Nat :=
   (List.range k.procs.length).foldl (fun acc i =>
@@ -309,11 +311,49 @@ def causeEcall : Nat := 8
 def causeLoadFault : Nat := 13
 def causeStoreFault : Nat := 15
 
-/-- Ends process `i` with `code`. -/
-def KState.finish (k : KState) (i code : Nat) : KState :=
+/-- The index of process `pid`. -/
+def KState.indexOf (k : KState) (pid : Nat) : Option Nat :=
+  k.procs.findIdx? (fun p => p.pid == pid)
+
+/-- Process `i` ends with `code`: its memory is freed at once, it stays
+as a zombie until its parent waits for it, its children go to the kernel
+(pid 0), and a waiting parent becomes ready (it retries `wait`). -/
+def KState.exitProc (k : KState) (i code : Nat) : KState :=
   match k.procs.get? i with
   | none => k
-  | some p => k.setProc i { p with state := .zombie code }
+  | some p =>
+    let procs := k.procs.map (fun q =>
+      if q.pid == p.pid then { q with state := .zombie code }
+      else if q.parent == p.pid then { q with parent := 0 }
+      else if q.pid == p.parent && q.state == .waiting then { q with state := .ready }
+      else q)
+    { k with mem := k.mem.freeSpace p.root, procs := procs }
+
+/-- Removes the process at index `i` (keeps `cur` on the same process). -/
+def KState.remove (k : KState) (i : Nat) : KState :=
+  { k with procs := k.procs.take i ++ k.procs.drop (i + 1), cur := if i < k.cur then k.cur - 1 else k.cur }
+
+def isZombie : PState → Bool
+  | .zombie _ => true
+  | _ => false
+
+/-- What `wait` finds for process `pid`: a zombie child (its index and
+code), live children only, or no children. -/
+inductive WaitRes where
+  | reap (i code : Nat)
+  | block
+  | none
+
+def KState.waitFor (k : KState) (pid : Nat) : WaitRes :=
+  match k.procs.findIdx? (fun q => q.parent == pid && isZombie q.state) with
+  | some i =>
+    match k.procs.get? i with
+    | some q =>
+      match q.state with
+      | .zombie c => .reap i c
+      | _ => .none
+    | none => .none
+  | none => if k.procs.any (fun q => q.parent == pid) then .block else .none
 
 /-- Picks the next process after `i`, or none. -/
 def KState.pick (k : KState) (i : Nat) : Option Nat :=
@@ -341,12 +381,26 @@ def userBytes (m : Mem) (root : Nat) : (va n : Nat) → IO (Option (List Nat))
 
 def bytesString (bs : List Nat) : String := String.mk (bs.map Char.ofNat)
 
+/-- Stores `v` as `n` little-endian bytes at a process's address `va`
+(false if a page is not mapped writable). -/
+@[trusted]
+def writeUser (m : Mem) (root : Nat) : (va v n : Nat) → IO Bool
+  | _, _, 0 => pure true
+  | va, v, n + 1 => do
+    match m.phys root va fW with
+    | none => pure false
+    | some pa =>
+      Raw.store8 pa (v % 256)
+      writeUser m root (va + 1) (v / 256) n
+
 /-- What a system call does to the process and the kernel. -/
 inductive Res where
   | resume (v : Nat) (k : KState)
   | exit (code : Nat)
   | yield
   | kill
+  /-- Wait: the process sleeps and retries the call when woken. -/
+  | block
 
 /-- `sbrk(inc)` for process `i`: maps the new heap pages; the old end of
 the heap, or `err`. -/
@@ -357,6 +411,7 @@ def sbrk (k : KState) (i : Nat) (p : Proc) (inc : Nat) : IO Res := do
   | some m => return .resume p.brk ({ k with mem := m }.setProc i { p with brk := p.brk + inc })
 
 /-- Carries out system call `num` of process `i`. -/
+@[trusted]
 def sysCall (k : KState) (i : Nat) (p : Proc) (num a0 a1 a2 : Nat) : IO Res := do
   if num == Abi.putc then
     putc a0
@@ -372,6 +427,29 @@ def sysCall (k : KState) (i : Nat) (p : Proc) (num a0 a1 a2 : Nat) : IO Res := d
       return .resume a2 k
   else if num == Abi.sbrk then sbrk k i p a0
   else if num == Abi.read then return .resume 0 k
+  else if num == Abi.spawn then
+    match ← userBytes k.mem p.root a0 (Nat.min a1 64) with
+    | none => return .resume Abi.err k
+    | some bs =>
+      let name := bytesString bs
+      match k.progs.find? (fun pr => pr.1 == name) with
+      | none => return .resume Abi.err k
+      | some (_, addr, size) =>
+        match ← spawnElf k p.pid addr size with
+        | none => return .resume Abi.err k
+        | some k' => return .resume (k'.nextPid - 1) k'
+  else if num == Abi.wait then
+    match k.waitFor p.pid with
+    | .none => return .resume Abi.err k
+    | .block => return .block
+    | .reap j code =>
+      match k.procs.get? j with
+      | none => return .resume Abi.err k
+      | some c =>
+        if a0 != 0 then
+          let _ ← writeUser k.mem p.root a0 code 8
+        Raw.free c.ctx
+        return .resume c.pid (k.remove j)
   else return .kill
 
 /-- A page fault at `va` in the stack region grows the stack. -/
@@ -403,16 +481,19 @@ partial def syscall (k : KState) (p : Proc) : IO KState := do
   | .resume v k' =>
     setReg p.ctx 10 v
     loop k'
-  | .exit code => switchNext (k.finish k.cur code)
+  | .exit code => switchNext (k.exitProc k.cur code)
   | .yield => switchNext k
-  | .kill => switchNext (k.finish k.cur 255)
+  | .kill => switchNext (k.exitProc k.cur 255)
+  | .block =>
+    setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
+    switchNext (k.setProc k.cur { p with state := .waiting })
 
 /-- Kills the current process for a fault. -/
 partial def fault (k : KState) (p : Proc) (cause : Nat) : IO KState := do
   let tval ← getReg p.ctx slotStval
   let pc ← getReg p.ctx slotPc
   IO.println s!"\nleeos: pid {p.pid} killed: scause {cause} stval {tval} pc {pc}"
-  switchNext (k.finish k.cur (256 + cause))
+  switchNext (k.exitProc k.cur (256 + cause))
 
 /-- Runs the current process until it traps, and handles the trap. -/
 partial def runCur (k : KState) (p : Proc) : IO KState := do
@@ -438,6 +519,6 @@ end
 def boot (quantum : Nat) : IO KState := do
   let a ← Machine.framesStart
   let b ← Machine.framesEnd
-  pure ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0, 0⟩
+  pure ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0, 0, (← progs)⟩
 
 end Leeos.Kernel

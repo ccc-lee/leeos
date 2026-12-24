@@ -1,0 +1,9 @@
+-- Exits with code 42 after printing its pid.
+import Leeos.User
+
+open Leeos
+
+def main : IO Unit := do
+  let pid ← User.getpid
+  IO.println s!"exit42: pid {pid}"
+  IO.exit 42

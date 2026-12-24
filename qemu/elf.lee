@@ -36,5 +36,4 @@ def main : IO Unit := do
         | .zombie c => IO.println s!"pid {p.pid}: exit {c}"
         | _ => IO.println s!"pid {p.pid}: not finished"
       IO.println s!"stack grew: {decide (k.grown > 2)}"
-      let m := k.procs.foldl (fun m p => m.freeSpace p.root) k.mem
-      IO.println s!"frames back: {m.frames.avail == free0}"
+      IO.println s!"frames back: {k.mem.frames.avail == free0}"

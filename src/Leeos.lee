@@ -10,3 +10,4 @@ import Leeos.Machine
 import Leeos.Kernel
 import Leeos.Elf
 import Leeos.Abi
+import Leeos.User
