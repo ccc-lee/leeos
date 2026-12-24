@@ -1,0 +1,16 @@
+/-! The system call interface of leeos: `ecall` with the number in a7, the
+arguments in a0–a2, the result in a0 (`user/runtime/sys.c` is the user
+side). A result of `err` (2^64 − 1, i.e. −1) is a failure. -/
+namespace Leeos.Abi
+
+def putc : Nat := 1       -- putc(c)
+def exit : Nat := 2       -- exit(code)
+def getpid : Nat := 3     -- getpid() → pid
+def yield : Nat := 4      -- yield()
+def write : Nat := 5      -- write(fd, buf, n) → n
+def sbrk : Nat := 6       -- sbrk(inc) → the old end of the heap
+def read : Nat := 7       -- read(fd, buf, n) → bytes read
+
+def err : Nat := 18446744073709551615
+
+end Leeos.Abi

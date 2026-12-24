@@ -8,3 +8,5 @@ import Leeos.Syscall
 import Leeos.Vm
 import Leeos.Machine
 import Leeos.Kernel
+import Leeos.Elf
+import Leeos.Abi

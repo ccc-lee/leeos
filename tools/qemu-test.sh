@@ -7,6 +7,7 @@
 #   -- qemu: ARGS     extra QEMU arguments (e.g. a disk)
 #   -- before: CMD    a shell command run first (from the repository root, e.g. to build a disk image)
 #   -- timeout: SECS  (default 60)
+#   -- ffi: FILE      an extra C or assembly file linked into the kernel (after the before commands)
 # The kernel must stop through the test device with code 0 (it passes) before the timeout.
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
@@ -20,7 +21,7 @@ for f in "$@"; do
   if ! sh "$out/$n.before" > "$out/$n.before.log" 2>&1; then
     echo "FAIL (before)"; tail -5 "$out/$n.before.log"; fail=1; continue
   fi
-  if ! tools/build.sh "$f" "$out/$n" > "$out/$n.build.log" 2>&1; then
+  if ! tools/build.sh "$f" "$out/$n" $(sed -n 's/^-- ffi: //p' "$f") > "$out/$n.build.log" 2>&1; then
     echo "FAIL (build)"; tail -10 "$out/$n.build.log"; fail=1; continue
   fi
   sed -n 's/^-- input: //p' "$f" > "$out/$n.in"

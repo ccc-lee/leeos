@@ -65,7 +65,7 @@ leeos/
 | v0.2 | 開機：leeos 自己的 runtime（M 模式韌體 → S 模式、newlib 系統呼叫、連結腳本），`tools/cc.sh` 取代 Lee 的 `runtime/virt`；Lee 寫的核心在 S 模式印出開機訊息並關機；`qemu/` 比對輸出 | ✅ |
 | v0.3 | 頁框與頁表：Lee 的頁框配置器、Sv39 頁表（`map`、`lookup`）的純函式模型與寫進記憶體的殼；主機測試 | ✅ |
 | v0.4 | 使用者模式：context 切換原語 `run(ctx)`（組合語言）、S 模式 trap 入口；以 Sv39 執行使用者程式、系統呼叫（輸出、結束）、計時器搶占、兩個行程輪流、排程在 Lee | ✅ |
-| v0.5 | Lee 寫的使用者程式：使用者 runtime（以 `ecall` 實作 newlib 的 `_write`／`_sbrk`／`_exit`），連結在 0x40000000；核心以 Lee 解析 ELF 並對映；`sbrk` 由 Lee 配置頁框 | ⬜ |
+| v0.5 | Lee 寫的使用者程式：使用者 runtime（以 `ecall` 實作 newlib 的 `_write`／`_sbrk`／`_exit`），連結在 0x40000000；核心以 Lee 解析 ELF 並對映；`sbrk` 由 Lee 配置頁框 | ✅ |
 | v0.6 | 行程：`spawn`／`wait`／`exit`／`getpid` 由 Lee 決定，行程表、父子關係、回收頁框 | ⬜ |
 | v0.7 | virtio 區塊裝置（virtio-mmio，輪詢），Lee 寫的驅動 | ⬜ |
 | v0.8 | 檔案系統：Lee 寫的 `mkfs`（主機程式）與核心內的唯讀檔案系統（目錄、檔案）；`open`／`read` 系統呼叫；使用者程式從磁碟載入 | ⬜ |

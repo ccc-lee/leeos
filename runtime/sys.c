@@ -125,3 +125,6 @@ uint64_t leeos_fence_i(void) {
     __asm__ volatile(".word 0x0000100f" ::: "memory"); /* fence.i */
     return 0;
 }
+
+/* The programs linked into the kernel image (tools/embed.sh); none by default. */
+__attribute__((weak)) uint64_t leeos_progs(void) { return 0; }

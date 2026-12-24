@@ -1,0 +1,40 @@
+-- A user program written in Lee (user/hello.lee, built with the user
+-- runtime) runs in user mode under leeos: the kernel parses its ELF
+-- headers (Leeos.Elf), maps its segments, and serves its system calls:
+-- write, sbrk (the Lee runtime's heap, pages mapped by the kernel) and
+-- exit; the stack grows on page faults.
+-- before: mkdir -p build/user && tools/build-user.sh user/hello.lee build/user/hello
+-- before: tools/embed.sh build/qemu/elf-progs.S hello=build/user/hello
+-- ffi: build/qemu/elf-progs.S
+-- expect: programs: hello
+-- expect: hello from user mode, in Lee
+-- expect: fib 20 = 6765
+-- expect: sum of squares below 20000 = 2666466670000
+-- expect: depth 30000
+-- expect: pid 1: exit 0
+-- expect: stack grew: true
+-- expect: frames back: true
+import Leeos.Kernel
+
+open Leeos Leeos.Kernel
+
+def main : IO Unit := do
+  let k0 ← boot 100000
+  let free0 := k0.mem.frames.avail
+  let ps ← progs
+  let names := " ".intercalate (ps.map (·.1))
+  IO.println s!"programs: {names}"
+  match ps with
+  | [] => IO.println "no programs"
+  | (_, addr, size) :: _ =>
+    match ← spawnElf k0 0 addr size with
+    | none => IO.println "spawn failed"
+    | some k =>
+      let k ← loop k
+      for p in k.procs do
+        match p.state with
+        | .zombie c => IO.println s!"pid {p.pid}: exit {c}"
+        | _ => IO.println s!"pid {p.pid}: not finished"
+      IO.println s!"stack grew: {decide (k.grown > 2)}"
+      let m := k.procs.foldl (fun m p => m.freeSpace p.root) k.mem
+      IO.println s!"frames back: {m.frames.avail == free0}"

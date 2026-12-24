@@ -1,0 +1,20 @@
+-- A user program in Lee: runs in user mode under leeos, with its own
+-- address space; output, heap (sbrk) and exit are system calls.
+def fib : Nat → Nat
+  | 0 => 0
+  | 1 => 1
+  | n + 2 => fib n + fib (n + 1)
+
+/-- Not tail recursive: one stack frame per step. -/
+def depth : Nat → Nat
+  | 0 => 0
+  | n + 1 => depth n + 1
+
+def main : IO Unit := do
+  IO.println "hello from user mode, in Lee"
+  IO.println s!"fib 20 = {fib 20}"
+  let xs := (List.range 20000).map (fun i => i * i)
+  IO.println s!"sum of squares below 20000 = {xs.foldl (· + ·) 0}"
+  -- deep recursion: the stack grows past its first page (the kernel maps
+  -- more on the page faults)
+  IO.println s!"depth {depth 30000}"

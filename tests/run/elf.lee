@@ -1,0 +1,38 @@
+-- Leeos.Elf on a hand-made header: one loadable segment (and one that is
+-- not), read back; a segment outside the user part is refused.
+-- expect: entry 1073741824, 1 segments
+-- expect: seg 1073741824 off 4096 file 100 mem 8192 perm 26
+-- expect: image end 1073750016
+-- expect: outside: refused
+import Leeos.Elf
+
+open Leeos
+
+/-- `v` as `n` little-endian bytes. -/
+def bytesOf (v : Nat) : Nat → List Nat
+  | 0 => []
+  | n + 1 => v % 256 :: bytesOf (v / 256) n
+
+def header (vaddr : Nat) : List Nat :=
+  [127, 69, 76, 70, 2, 1, 1, 0] ++ List.replicate 8 0 ++ bytesOf 2 2 ++ bytesOf 243 2 ++ bytesOf 1 4 ++
+  bytesOf 1073741824 8 ++ bytesOf 64 8 ++ bytesOf 0 8 ++ bytesOf 0 4 ++ bytesOf 64 2 ++ bytesOf 56 2 ++
+  bytesOf 2 2 ++ bytesOf 0 6 ++
+  -- PT_LOAD R+X: offset 4096, vaddr, filesz 100, memsz 8192
+  bytesOf 1 4 ++ bytesOf 5 4 ++ bytesOf 4096 8 ++ bytesOf vaddr 8 ++ bytesOf vaddr 8 ++ bytesOf 100 8 ++
+  bytesOf 8192 8 ++ bytesOf 4096 8 ++
+  -- a note segment
+  bytesOf 4 4 ++ bytesOf 4 4 ++ List.replicate 48 0
+
+def main : IO Unit := do
+  let h := (header 1073741824).toArray
+  match Elf.parse (fun i => h.getD i 0) with
+  | none => IO.println "refused"
+  | some (e, ss) =>
+    IO.println s!"entry {e}, {ss.length} segments"
+    for sg in ss do
+      IO.println s!"seg {sg.vaddr} off {sg.off} file {sg.filesz} mem {sg.memsz} perm {sg.perm}"
+    IO.println s!"image end {Elf.imageEnd ss}"
+  let bad := (header 2147483648).toArray
+  match Elf.parse (fun i => bad.getD i 0) with
+  | none => IO.println "outside: refused"
+  | some _ => IO.println "outside: accepted"

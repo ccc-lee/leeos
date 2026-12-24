@@ -1,0 +1,62 @@
+/-! Reading a RISC-V 64 ELF executable, as a pure function of its bytes
+(`b i` is byte `i` of the file). The kernel reads the header and program
+headers into a list and calls `parse`; it then maps each loadable segment
+and copies its bytes. `parse` accepts only segments inside the user part
+of the address space, below the stack region. -/
+import Leeos.Vm
+
+namespace Leeos.Elf
+
+/-- A loadable segment: where it goes, where its bytes are in the file,
+how many bytes are in the file and in memory, and its R/W/X flags (ELF:
+X = 1, W = 2, R = 4). -/
+structure Seg where
+  vaddr : Nat
+  off : Nat
+  filesz : Nat
+  memsz : Nat
+  flags : Nat
+  deriving Repr
+
+/-- `n` bytes at `o`, little-endian. -/
+def le (b : Nat → Nat) (o : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => b o + 256 * le b (o + 1) n
+
+/-- Where the stack may grow: the top 8 MiB of the user part. -/
+def stackBottom : Nat := Vm.userTop - 8388608
+
+def Seg.ok (s : Seg) : Bool :=
+  Vm.userBase ≤ s.vaddr && s.vaddr + s.memsz ≤ stackBottom && s.filesz ≤ s.memsz
+
+/-- The page permissions of a segment (`Vm` flags, with U). -/
+def Seg.perm (s : Seg) : Nat :=
+  Vm.fU + (if s.flags / 4 % 2 == 1 then Vm.fR else 0) + (if s.flags / 2 % 2 == 1 then Vm.fW else 0) +
+    (if s.flags % 2 == 1 then Vm.fX else 0)
+
+/-- The program header table: its offset, entry size and count. -/
+def phTable (b : Nat → Nat) : Nat × Nat × Nat := (le b 32 8, le b 54 2, le b 56 2)
+
+/-- The loadable segments of the program headers at `off`, `n` of them. -/
+def segs (b : Nat → Nat) (size : Nat) : (off n : Nat) → List Seg
+  | _, 0 => []
+  | off, n + 1 =>
+    let rest := segs b size (off + size) n
+    if le b off 4 == 1 then ⟨le b (off + 16) 8, le b (off + 8) 8, le b (off + 32) 8, le b (off + 40) 8, le b (off + 4) 4⟩ :: rest
+    else rest
+
+/-- The entry point and loadable segments, if `b` starts a RISC-V 64
+executable whose segments all fit the user part. -/
+def parse (b : Nat → Nat) : Option (Nat × List Seg) :=
+  if le b 0 4 != 1179403647 || b 4 != 2 || b 5 != 1 || le b 18 2 != 243 then none   -- "\x7fELF", 64-bit, LE, RISC-V
+  else
+    let (off, size, n) := phTable b
+    let ss := segs b size off n
+    if ss.all Seg.ok && !ss.isEmpty then some (le b 24 8, ss) else none
+
+/-- The end of the image: where the heap starts (page-aligned). -/
+def imageEnd (ss : List Seg) : Nat :=
+  let e := ss.foldl (fun m s => Nat.max m (s.vaddr + s.memsz)) Vm.userBase
+  (e + Vm.page - 1) / Vm.page * Vm.page
+
+end Leeos.Elf

@@ -11,6 +11,8 @@ import Std.Raw
 import Leeos.Vm
 import Leeos.Sched
 import Leeos.Machine
+import Leeos.Elf
+import Leeos.Abi
 
 namespace Leeos.Kernel
 
@@ -89,6 +91,29 @@ def Mem.phys (m : Mem) (root va need : Nat) : Option Nat :=
   | some e =>
     if Rv64.pteBit e 4 && e / need % 2 == 1 then some (Rv64.ptePpn e * page + va % page) else none
 
+/-- The physical address of `va` in the space at `root`, whatever its
+permissions. -/
+def Mem.addr (m : Mem) (root va : Nat) : Option Nat :=
+  match lookup m.rd root va with
+  | none => none
+  | some e => some (Rv64.ptePpn e * page + va % page)
+
+def Mem.mapPages (root perm : Nat) : Mem → List Nat → IO (Option Mem)
+  | m, [] => pure (some m)
+  | m, p :: ps => do
+    match m.addr root (p * page) with
+    | some _ => Mem.mapPages root perm m ps
+    | none =>
+      match ← m.mapNew root (p * page) perm with
+      | none => pure none
+      | some (_, m') => Mem.mapPages root perm m' ps
+
+/-- Maps zeroed pages over `[va, va + n)` that are not mapped yet. -/
+def Mem.mapRange (m : Mem) (root va n perm : Nat) : IO (Option Mem) :=
+  let first := va / page
+  let last := (va + n + page - 1) / page
+  Mem.mapPages root perm m ((List.range (last - first)).map (· + first))
+
 /-! ## Processes -/
 
 inductive PState where
@@ -117,8 +142,10 @@ structure KState where
   quantum : Nat
   /-- How many times the kernel switched between processes. -/
   switches : Nat
+  /-- How many stack pages were mapped on page faults. -/
+  grown : Nat
 
-instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0⟩⟩
+instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0⟩⟩
 
 def KState.alive (k : KState) : Nat :=
   (List.range k.procs.length).foldl (fun acc i =>
@@ -181,17 +208,106 @@ def spawnCode (k : KState) (parent : Nat) (words : List Nat) : IO (Option KState
         let p : Proc := ⟨k.nextPid, parent, root, ctx, userBase + 4096 * 1024, .ready⟩
         pure (some { k with mem := m3, procs := k.procs ++ [p], nextPid := k.nextPid + 1 })
 
+/-! ## Loading ELF programs -/
+
+/-- `n` bytes of physical memory from `a`. -/
+@[trusted]
+def readBytes (a : Nat) : Nat → IO (List Nat)
+  | 0 => pure []
+  | n + 1 => do
+    let b ← Raw.load8 a
+    pure (b :: (← readBytes (a + 1) n))
+
+/-- Copies the file bytes `[va, fend)` of segment `sg` (the file at
+physical address `file`) into its pages, a page at a time (`fuel` pages
+at most). -/
+@[trusted]
+def copyFrom (m : Mem) (root file : Nat) (sg : Elf.Seg) (fend : Nat) : (fuel va : Nat) → IO Bool
+  | 0, _ => pure true
+  | fuel + 1, va => do
+    if va ≥ fend then return true
+    let n := Nat.min (fend - va) (page - va % page)
+    match m.addr root va with
+    | none => return false
+    | some pa =>
+      let _ ← Machine.copy (UInt64.ofNat pa) (UInt64.ofNat (file + sg.off + (va - sg.vaddr))) (UInt64.ofNat n)
+      copyFrom m root file sg fend fuel (va + n)
+
+def copySeg (m : Mem) (root file : Nat) (sg : Elf.Seg) : IO Bool :=
+  copyFrom m root file sg (sg.vaddr + sg.filesz) (sg.filesz / page + 2) sg.vaddr
+
+def loadSegs (m : Mem) (root file : Nat) : List Elf.Seg → IO (Option Mem)
+  | [] => pure (some m)
+  | sg :: ss => do
+    match ← m.mapRange root sg.vaddr sg.memsz sg.perm with
+    | none => pure none
+    | some m' =>
+      if (← copySeg m' root file sg) then loadSegs m' root file ss else pure none
+
+/-- A new process for the parsed executable `segs` (entry `entry`) at
+physical address `file`. -/
+@[trusted]
+def spawnSegs (k : KState) (parent file entry : Nat) (segs : List Elf.Seg) : IO (Option KState) := do
+  match ← k.mem.newSpace with
+  | none => pure none
+  | some (root, m1) =>
+    match ← loadSegs m1 root file segs with
+    | none => pure none
+    | some m2 =>
+      match ← m2.mapNew root (userTop - page) (fR + fW + fU) with
+      | none => pure none
+      | some (_, m3) =>
+        let _ ← Machine.fenceI
+        let ctx ← Raw.alloc ctxSize
+        let _ ← Machine.zero (UInt64.ofNat ctx) (UInt64.ofNat ctxSize)
+        setReg ctx 2 userTop
+        setReg ctx slotPc entry
+        setReg ctx slotSatp (satp root)
+        let p : Proc := ⟨k.nextPid, parent, root, ctx, Elf.imageEnd segs, .ready⟩
+        pure (some { k with mem := m3, procs := k.procs ++ [p], nextPid := k.nextPid + 1 })
+
+/-- A process running the ELF executable at physical address `file`
+(`size` bytes), with one stack page below `userTop` (more are mapped when
+the stack grows into them). -/
+@[trusted]
+def spawnElf (k : KState) (parent file size : Nat) : IO (Option KState) := do
+  let hdr := (← readBytes file (Nat.min size 64)).toArray
+  let (phoff, phsize, phnum) := Elf.phTable (fun i => hdr.getD i 0)
+  let all := (← readBytes file (Nat.min size (phoff + phsize * phnum))).toArray
+  match Elf.parse (fun i => all.getD i 0) with
+  | none => pure none
+  | some (entry, segs) =>
+    if segs.any (fun sg => sg.off + sg.filesz > size) then pure none
+    else spawnSegs k parent file entry segs
+
+/-- The programs linked into the kernel image (`tools/embed.sh`): name,
+physical address, size. -/
+@[extern_c "leeos_progs"]
+opaque progTable : IO UInt64
+
+@[trusted]
+partial def cString (a : Nat) : IO String := do
+  let b ← Raw.load8 a
+  if b == 0 then pure "" else pure (String.singleton (Char.ofNat b) ++ (← cString (a + 1)))
+
+@[trusted]
+def progs : IO (List (String × Nat × Nat)) := do
+  let t := (← progTable).toNat
+  if t == 0 then return []
+  let n ← Raw.load64 t
+  let mut out := []
+  for i in List.range n do
+    let e := t + 8 + 24 * i
+    let name ← cString (← Raw.load64 e)
+    out := out ++ [(name, ← Raw.load64 (e + 8), ← Raw.load64 (e + 16))]
+  return out
+
 /-! ## The trap loop -/
 
 def causeTimer : Nat := 9223372036854775813   -- 2^63 + 5
 def causeEcall : Nat := 8
-
-/-- What a system call asks for. -/
-inductive Act where
-  | resume (v : Nat)
-  | exit (code : Nat)
-  | yield
-  | kill
+def causeLoadFault : Nat := 13
+def causeStoreFault : Nat := 15
 
 /-- Ends process `i` with `code`. -/
 def KState.finish (k : KState) (i code : Nat) : KState :=
@@ -204,18 +320,69 @@ def KState.pick (k : KState) (i : Nat) : Option Nat :=
   let n := Sched.next i k.alive k.procs.length
   if n < k.procs.length then some n else none
 
-/-- The system calls of v0.4: 1 putc a0, 2 exit a0, 3 getpid, 4 yield. -/
-def sysAct (pid num a0 : Nat) : Act :=
-  if num == 1 then .resume 0
-  else if num == 2 then .exit a0
-  else if num == 3 then .resume pid
-  else if num == 4 then .yield
-  else .kill
-
 @[trusted]
 def putc (c : Nat) : IO Unit := do
   let s := String.singleton (Char.ofNat (c % 256))
   IO.print s
+
+/-- The bytes `[va, va + n)` of a process's memory (`none` if a page is not
+mapped readable). -/
+@[trusted]
+def userBytes (m : Mem) (root : Nat) : (va n : Nat) → IO (Option (List Nat))
+  | _, 0 => pure (some [])
+  | va, n + 1 => do
+    match m.phys root va fR with
+    | none => pure none
+    | some pa =>
+      let b ← Raw.load8 pa
+      match ← userBytes m root (va + 1) n with
+      | none => pure none
+      | some bs => pure (some (b :: bs))
+
+def bytesString (bs : List Nat) : String := String.mk (bs.map Char.ofNat)
+
+/-- What a system call does to the process and the kernel. -/
+inductive Res where
+  | resume (v : Nat) (k : KState)
+  | exit (code : Nat)
+  | yield
+  | kill
+
+/-- `sbrk(inc)` for process `i`: maps the new heap pages; the old end of
+the heap, or `err`. -/
+def sbrk (k : KState) (i : Nat) (p : Proc) (inc : Nat) : IO Res := do
+  if inc ≥ 9223372036854775808 || p.brk + inc > Elf.stackBottom then return .resume Abi.err k
+  match ← k.mem.mapRange p.root p.brk inc (fR + fW + fU) with
+  | none => return .resume Abi.err k
+  | some m => return .resume p.brk ({ k with mem := m }.setProc i { p with brk := p.brk + inc })
+
+/-- Carries out system call `num` of process `i`. -/
+def sysCall (k : KState) (i : Nat) (p : Proc) (num a0 a1 a2 : Nat) : IO Res := do
+  if num == Abi.putc then
+    putc a0
+    return .resume 0 k
+  else if num == Abi.exit then return .exit a0
+  else if num == Abi.getpid then return .resume p.pid k
+  else if num == Abi.yield then return .yield
+  else if num == Abi.write then
+    match ← userBytes k.mem p.root a1 a2 with
+    | none => return .resume Abi.err k
+    | some bs =>
+      IO.print (bytesString bs)
+      return .resume a2 k
+  else if num == Abi.sbrk then sbrk k i p a0
+  else if num == Abi.read then return .resume 0 k
+  else return .kill
+
+/-- A page fault at `va` in the stack region grows the stack. -/
+def growStack (k : KState) (p : Proc) (va : Nat) : IO (Option KState) := do
+  if va < Elf.stackBottom || va ≥ userTop then return none
+  match k.mem.addr p.root va with
+  | some _ => return none
+  | none =>
+    match ← k.mem.mapNew p.root (va / page * page) (fR + fW + fU) with
+    | none => return none
+    | some (_, m) => return some { k with mem := m, grown := k.grown + 1 }
 
 mutual
 
@@ -229,15 +396,23 @@ partial def switchNext (k : KState) : IO KState :=
 partial def syscall (k : KState) (p : Proc) : IO KState := do
   let num ← getReg p.ctx 17
   let a0 ← getReg p.ctx 10
+  let a1 ← getReg p.ctx 11
+  let a2 ← getReg p.ctx 12
   setReg p.ctx slotPc ((← getReg p.ctx slotPc) + 4)
-  if num == 1 then putc a0
-  match sysAct p.pid num a0 with
-  | .resume v =>
+  match ← sysCall k k.cur p num a0 a1 a2 with
+  | .resume v k' =>
     setReg p.ctx 10 v
-    loop k
+    loop k'
   | .exit code => switchNext (k.finish k.cur code)
   | .yield => switchNext k
   | .kill => switchNext (k.finish k.cur 255)
+
+/-- Kills the current process for a fault. -/
+partial def fault (k : KState) (p : Proc) (cause : Nat) : IO KState := do
+  let tval ← getReg p.ctx slotStval
+  let pc ← getReg p.ctx slotPc
+  IO.println s!"\nleeos: pid {p.pid} killed: scause {cause} stval {tval} pc {pc}"
+  switchNext (k.finish k.cur (256 + cause))
 
 /-- Runs the current process until it traps, and handles the trap. -/
 partial def runCur (k : KState) (p : Proc) : IO KState := do
@@ -245,11 +420,11 @@ partial def runCur (k : KState) (p : Proc) : IO KState := do
   let cause := (← Machine.run (UInt64.ofNat p.ctx)).toNat
   if cause == causeTimer then switchNext k
   else if cause == causeEcall then syscall k p
-  else
-    let tval ← getReg p.ctx slotStval
-    let pc ← getReg p.ctx slotPc
-    IO.println s!"\nleeos: pid {p.pid} killed: scause {cause} stval {tval} pc {pc}"
-    switchNext (k.finish k.cur (256 + cause))
+  else if cause == causeLoadFault || cause == causeStoreFault then
+    match ← growStack k p (← getReg p.ctx slotStval) with
+    | some k' => loop k'
+    | none => fault k p cause
+  else fault k p cause
 
 /-- Runs processes until none is ready. -/
 partial def loop (k : KState) : IO KState :=
@@ -263,6 +438,6 @@ end
 def boot (quantum : Nat) : IO KState := do
   let a ← Machine.framesStart
   let b ← Machine.framesEnd
-  pure ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0⟩
+  pure ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0, 0⟩
 
 end Leeos.Kernel
