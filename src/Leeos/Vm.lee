@@ -1,0 +1,172 @@
+/-! Physical page frames and Sv39 page tables, as pure functions.
+
+The kernel's memory map (`runtime/link.ld`): frames from 0x90000000 to
+0x9C000000 hold user memory and page tables. Every address space has a
+root table whose entry 0 maps the devices (0–1 GiB) and entry 2 the
+kernel's RAM (2–3 GiB) as gigapages without `U`, so a trap can enter the
+kernel without changing `satp`; user pages live in 1–2 GiB
+(0x40000000–0x7FFFFFFF), under root entry 1.
+
+Page-table words are read through `rd : Nat → Nat` (the word at a
+physical address) and changed by returning writes, so the same functions
+run in the kernel (which keeps a copy of every table word it wrote, and
+stores the writes into physical memory) and in proofs. A frame that
+`Frames.alloc` hands out reads as zeros: the kernel zeroes it before use
+(`Out.fresh`). -/
+import Models.Rv64
+
+namespace Leeos.Vm
+
+/-! ## Flags -/
+
+def fV : Nat := 1
+def fR : Nat := 2
+def fW : Nat := 4
+def fX : Nat := 8
+def fU : Nat := 16
+def fG : Nat := 32
+def fA : Nat := 64
+def fD : Nat := 128
+
+/-- A leaf's flags: valid, accessed and dirty (QEMU faults on a clear A or
+D instead of setting them), and the permission bits `perm`. -/
+def leafFlags (perm : Nat) : Nat := perm + fV + fA + fD
+
+def page : Nat := 4096
+
+/-- The user part of every address space. -/
+def userBase : Nat := 1073741824   -- 0x40000000
+def userTop : Nat := 2147483648    -- 0x80000000
+
+/-! ## Frames -/
+
+/-- The frame allocator: recycled frames in `free`, then `next` up to
+`limit` (page numbers). -/
+structure Frames where
+  next : Nat
+  limit : Nat
+  free : List Nat
+
+def Frames.init (first limit : Nat) : Frames := ⟨first, limit, []⟩
+
+def Frames.alloc (f : Frames) : Option (Nat × Frames) :=
+  match f.free with
+  | p :: ps => some (p, { f with free := ps })
+  | [] => if f.next < f.limit then some (f.next, { f with next := f.next + 1 }) else none
+
+def Frames.release (f : Frames) (p : Nat) : Frames := { f with free := p :: f.free }
+
+/-- How many frames are left. -/
+def Frames.avail (f : Frames) : Nat := f.free.length + (f.limit - f.next)
+
+/-! ## Tables -/
+
+/-- The address of the entry for `va` at `level` in the table at page `t`. -/
+def entry (t va level : Nat) : Nat := t * page + Rv64.vpn va level * 8
+
+/-- What a change to the tables needs done: zero the `fresh` frames, then
+store `writes` in order. -/
+structure Out where
+  fresh : List Nat
+  writes : List (Nat × Nat)
+  frames : Frames
+
+/-- A new address space: a root table with the kernel's and the devices'
+gigapages. -/
+def newSpace (fr : Frames) : Option (Nat × Out) :=
+  match fr.alloc with
+  | none => none
+  | some (root, fr') =>
+    some (root, ⟨[root], [(entry root 0 0, Rv64.pte 0 (leafFlags (fR + fW))),
+                          (entry root 2147483648 2, Rv64.pte 524288 (leafFlags (fR + fW + fX)))], fr'⟩)
+
+/-- One non-leaf entry at `a` on the way down: the next table's page
+number. If the entry is invalid (or its table was just made, so it reads
+as zero) a new table is allocated and the entry written. -/
+def descend (rd : Nat → Nat) (isNew : Bool) (a : Nat) (fr : Frames) :
+    Option (Nat × List Nat × List (Nat × Nat) × Frames) :=
+  if !isNew && Rv64.pteBit (rd a) 0 then some (Rv64.ptePpn (rd a), [], [], fr)
+  else match fr.alloc with
+    | none => none
+    | some (p, fr') => some (p, [p], [(a, Rv64.pte p fV)], fr')
+
+/-- Maps the page at `va` (in the user part) to frame `ppn` with
+permissions `perm` (R, W, X, U bits), making tables as needed. -/
+def map (rd : Nat → Nat) (root va ppn perm : Nat) (fr : Frames) : Option Out :=
+  match descend rd false (entry root va 2) fr with
+  | none => none
+  | some (t1, n1, w1, fr1) =>
+    match descend rd (n1 != []) (entry t1 va 1) fr1 with
+    | none => none
+    | some (t0, n0, w0, fr2) =>
+      some ⟨n1 ++ n0, w1 ++ w0 ++ [(entry t0 va 0, Rv64.pte ppn (leafFlags perm))], fr2⟩
+
+/-- The address of the leaf entry for `va`, if its tables exist. -/
+def leafEntry (rd : Nat → Nat) (root va : Nat) : Option Nat :=
+  let e2 := rd (entry root va 2)
+  if !Rv64.pteBit e2 0 || Rv64.leafPte e2 then none
+  else
+    let e1 := rd (entry (Rv64.ptePpn e2) va 1)
+    if !Rv64.pteBit e1 0 || Rv64.leafPte e1 then none
+    else some (entry (Rv64.ptePpn e1) va 0)
+
+/-- The leaf entry mapping `va` (a 4 KiB page under the root), if any. -/
+def lookup (rd : Nat → Nat) (root va : Nat) : Option Nat :=
+  match leafEntry rd root va with
+  | none => none
+  | some a => if Rv64.pteBit (rd a) 0 then some (rd a) else none
+
+/-- Removes the mapping of `va`: the leaf entry becomes 0. Returns the
+frame it mapped (the caller decides whether to free it). -/
+def unmap (rd : Nat → Nat) (root va : Nat) : Option (Nat × List (Nat × Nat)) :=
+  match leafEntry rd root va with
+  | none => none
+  | some a => if Rv64.pteBit (rd a) 0 then some (Rv64.ptePpn (rd a), [(a, 0)]) else none
+
+/-- The table frames of an address space (root, level-1 and level-0
+tables of the user part), to free it. -/
+def tableFrames (rd : Nat → Nat) (root : Nat) : List Nat :=
+  let e := rd (entry root userBase 2)
+  if !Rv64.pteBit e 0 || Rv64.leafPte e then [root]
+  else
+    let t1 := Rv64.ptePpn e
+    let l0 := (List.range 512).filterMap (fun i =>
+      let e1 := rd (t1 * page + i * 8)
+      if Rv64.pteBit e1 0 && !Rv64.leafPte e1 then some (Rv64.ptePpn e1) else none)
+    root :: t1 :: l0
+
+/-- The user pages an address space maps: (virtual page number, frame). -/
+def userPages (rd : Nat → Nat) (root : Nat) : List (Nat × Nat) :=
+  let e := rd (entry root userBase 2)
+  if !Rv64.pteBit e 0 || Rv64.leafPte e then []
+  else
+    let t1 := Rv64.ptePpn e
+    (List.range 512).flatMap (fun i =>
+      let e1 := rd (t1 * page + i * 8)
+      if Rv64.pteBit e1 0 && !Rv64.leafPte e1 then
+        (List.range 512).filterMap (fun j =>
+          let e0 := rd (Rv64.ptePpn e1 * page + j * 8)
+          if Rv64.pteBit e0 0 then some (262144 + i * 512 + j, Rv64.ptePpn e0) else none)
+      else [])
+
+/-- `satp` for Sv39 with the root table at page `root`. -/
+def satp (root : Nat) : Nat := 8 * 1152921504606846976 + root
+
+/-! ## Applying changes to a word map (the kernel's copy, and tests) -/
+
+/-- Physical memory as 64-bit words (only page-table words matter). -/
+def Words : Type := Nat → Nat
+
+/-- Zeroes frame `p`. -/
+def zeroFrame (w : Nat → Nat) (p : Nat) : Nat → Nat :=
+  fun a => if a / page == p then 0 else w a
+
+def store (w : Nat → Nat) (a v : Nat) : Nat → Nat := fun b => if b == a then v else w b
+
+def apply (w : Nat → Nat) (o : Out) : Nat → Nat :=
+  o.writes.foldl (fun w' av => store w' av.1 av.2) (o.fresh.foldl zeroFrame w)
+
+/-- The bytes of a word memory, as `Models.Rv64.State.mem` sees memory. -/
+def bytes (w : Nat → Nat) : Nat → Nat := fun b => w (b / 8 * 8) / 256 ^ (b % 8) % 256
+
+end Leeos.Vm

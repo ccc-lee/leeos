@@ -1,0 +1,79 @@
+-- Sv39 page tables built by Leeos.Vm, checked against the ISA model: after
+-- mapping pages, Models.Rv64.translate (the hardware's walk) finds each
+-- page at its frame with the right permissions, the kernel's gigapages
+-- work, unmapped pages fault, and lookup agrees.
+-- expect: root 589824 tables 4
+-- expect: user load 0x40000000 -> 0x90010000
+-- expect: user load 0x40001234 -> 0x90011234
+-- expect: user store 0x40001234 -> 0x90011234
+-- expect: user store 0x40000000 -> fault
+-- expect: user fetch 0x40000000 -> 0x90010000
+-- expect: user load 0x40002000 -> fault
+-- expect: user load 0x7ffff008 -> 0x90012008
+-- expect: kernel fetch 0x80001000 -> 0x80001000
+-- expect: user fetch 0x80001000 -> fault
+-- expect: kernel store 0x10000000 -> 0x10000000
+-- expect: lookup agrees: true
+-- expect: after unmap: fault, frame 589841
+-- expect: pages [(262144, 589840), (262145, 589841), (524287, 589842)]
+-- expect: frames left 4
+import Leeos.Vm
+
+open Leeos.Vm
+
+def hex (n : Nat) : String := "0x" ++ String.mk (Nat.toDigits 16 n)
+
+def show1 (o : Option Nat) : String :=
+  match o with
+  | some a => hex a
+  | none => "fault"
+
+def check (w : Nat → Nat) (root : Nat) (who : String) (user : Bool) (acc : Rv64.Access) (name : String)
+    (va : Nat) : IO Unit := do
+  let s : Rv64.State := ⟨0, fun _ => 0, bytes w⟩
+  IO.println s!"{who} {name} {hex va} -> {show1 (Rv64.translate s (satp root) va acc user)}"
+
+def main : IO Unit := do
+  let fr := Frames.init 589824 589832      -- 0x90000000, eight frames
+  let w0 : Nat → Nat := fun _ => 12345     -- garbage: fresh frames must be zeroed
+  match newSpace fr with
+  | none => IO.println "no space"
+  | some (root, o) =>
+    let w1 := apply w0 o
+    -- code page RX, data page RW, a stack page at the top
+    match map w1 root 1073741824 589840 (fR + fX + fU) o.frames with
+    | none => IO.println "map failed"
+    | some o2 =>
+      let w2 := apply w1 o2
+      match map w2 root 1073745920 589841 (fR + fW + fU) o2.frames with
+      | none => IO.println "map failed"
+      | some o3 =>
+        let w3 := apply w2 o3
+        match map w3 root 2147479552 589842 (fR + fW + fU) o3.frames with
+        | none => IO.println "map failed"
+        | some o4 =>
+          let w := apply w3 o4
+          IO.println s!"root {root} tables {(tableFrames w root).length}"
+          check w root "user" true .load "load" 1073741824
+          check w root "user" true .load "load" 1073746484
+          check w root "user" true .store "store" 1073746484
+          check w root "user" true .store "store" 1073741824
+          check w root "user" true .fetch "fetch" 1073741824
+          check w root "user" true .load "load" 1073750016
+          check w root "user" true .load "load" 2147479560
+          check w root "kernel" false .fetch "fetch" 2147487744
+          check w root "user" true .fetch "fetch" 2147487744
+          check w root "kernel" false .store "store" 268435456
+          let ok := [1073741824, 1073745920, 2147479552].all (fun va =>
+            match lookup w root va, Rv64.translate ⟨0, fun _ => 0, bytes w⟩ (satp root) va .load true with
+            | some e, some pa => Rv64.ptePpn e * 4096 == pa
+            | _, _ => false)
+          IO.println s!"lookup agrees: {ok}"
+          match unmap w root 1073745920 with
+          | none => IO.println "unmap failed"
+          | some (p, ws) =>
+            let w' := ws.foldl (fun w av => store w av.1 av.2) w
+            let s : Rv64.State := ⟨0, fun _ => 0, bytes w'⟩
+            IO.println s!"after unmap: {show1 (Rv64.translate s (satp root) 1073745920 .load true)}, frame {p}"
+          IO.println s!"pages {userPages w root}"
+          IO.println s!"frames left {o4.frames.avail}"

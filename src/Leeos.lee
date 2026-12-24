@@ -5,3 +5,5 @@ import Leeos.Spec
 import Leeos.Refine
 import Leeos.Sched
 import Leeos.Syscall
+import Leeos.Vm
+import Leeos.Machine
