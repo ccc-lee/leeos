@@ -696,16 +696,31 @@ def growStack (k : KState) (p : Proc) (va : Nat) : IO (Option KState) := do
     | none => return none
     | some (_, m) => return some { k with mem := m, grown := k.grown + 1 }
 
-mutual
+/-! The trap loop is a function that handles one trap, `step`, driven by
+`drive`. It is not a recursion through the handlers: Lee compiles a call
+in tail position as a call (no jump) on bare metal, even with
+`-flto`, so a kernel that recursed once per trap used about 4 KiB of stack
+per trap and, after some 60 000 traps (a shell waiting for input
+retries its `read` that often in a few seconds), ran over the page frames
+below its stack (lee-requests #16). `drive` calls `step` in nested
+bounded loops: its stack depth grows with the logarithm of the number of
+traps. -/
 
-/-- Switches to the next ready process after the current one, or stops. -/
-partial def switchNext (k : KState) : IO KState :=
+/-- The next ready process after the current one, or none if no process
+is ready. -/
+def switchNext (k : KState) : Option KState :=
   match k.pick k.cur with
-  | none => pure k
-  | some n => loop { k with cur := n, switches := if n == k.cur then k.switches else k.switches + 1 }
+  | none => none
+  | some n => some { k with cur := n, switches := if n == k.cur then k.switches else k.switches + 1 }
+
+/-- What a step leaves: the new state, and whether a process is left to
+run. -/
+def stop (k : KState) : Option KState → KState × Bool
+  | some k' => (k', true)
+  | none => (k, false)
 
 /-- Handles a system call of process `p` (the current one). -/
-partial def syscall (k : KState) (p : Proc) : IO KState := do
+def syscall (k : KState) (p : Proc) : IO (KState × Bool) := do
   let num ← getReg p.ctx 17
   let a0 ← getReg p.ctx 10
   let a1 ← getReg p.ctx 11
@@ -714,43 +729,63 @@ partial def syscall (k : KState) (p : Proc) : IO KState := do
   match ← sysCall k k.cur p num a0 a1 a2 with
   | .resume v k' =>
     setReg p.ctx 10 v
-    loop k'
-  | .exit code => switchNext (k.exitProc k.cur code)
-  | .yield => switchNext k
-  | .kill => switchNext (k.exitProc k.cur 255)
+    pure (k', true)
+  | .exit code =>
+    let k' := k.exitProc k.cur code
+    pure (stop k' (switchNext k'))
+  | .yield => pure (stop k (switchNext k))
+  | .kill =>
+    let k' := k.exitProc k.cur 255
+    pure (stop k' (switchNext k'))
   | .block =>
     setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
-    switchNext (k.setProc k.cur { p with state := .waiting })
+    let k' := k.setProc k.cur { p with state := .waiting }
+    pure (stop k' (switchNext k'))
   | .retry =>
     setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
-    switchNext k
+    pure (stop k (switchNext k))
 
 /-- Kills the current process for a fault. -/
-partial def fault (k : KState) (p : Proc) (cause : Nat) : IO KState := do
+def fault (k : KState) (p : Proc) (cause : Nat) : IO (KState × Bool) := do
   let tval ← getReg p.ctx slotStval
   let pc ← getReg p.ctx slotPc
   IO.println s!"\nleeos: pid {p.pid} killed: scause {cause} stval {tval} pc {pc}"
-  switchNext (k.exitProc k.cur (256 + cause))
+  let k' := k.exitProc k.cur (256 + cause)
+  pure (stop k' (switchNext k'))
 
 /-- Runs the current process until it traps, and handles the trap. -/
-partial def runCur (k : KState) (p : Proc) : IO KState := do
+def runCur (k : KState) (p : Proc) : IO (KState × Bool) := do
   let _ ← Machine.setTimer (UInt64.ofNat k.quantum)
   let cause := (← Machine.run (UInt64.ofNat p.ctx)).toNat
-  if cause == causeTimer then switchNext k
+  if cause == causeTimer then pure (stop k (switchNext k))
   else if cause == causeEcall then syscall k p
   else if cause == causeLoadFault || cause == causeStoreFault then
     match ← growStack k p (← getReg p.ctx slotStval) with
-    | some k' => loop k'
+    | some k' => pure (k', true)
     | none => fault k p cause
   else fault k p cause
 
-/-- Runs processes until none is ready. -/
-partial def loop (k : KState) : IO KState :=
+/-- One step of the kernel: runs the current process to its next trap
+and handles it (or moves on to a ready process). -/
+def step (k : KState) : IO (KState × Bool) :=
   match k.procs.get? k.cur with
-  | none => pure k
-  | some p => if p.state == .ready then runCur k p else switchNext k
+  | none => pure (k, false)
+  | some p => if p.state == .ready then runCur k p else pure (stop k (switchNext k))
 
-end
+/-- Up to `count` runs of `drive (level - 1)` (one `step` at level 0),
+each `fan` long: `fan ^ level · count` steps, at most `(level + 1) · fan`
+calls deep. -/
+partial def drive (fan : Nat) : (level count : Nat) → KState → IO (KState × Bool)
+  | 0, _, k => step k
+  | _ + 1, 0, k => pure (k, true)
+  | l + 1, c + 1, k => do
+    let (k', more) ← drive fan l fan k
+    if more then drive fan (l + 1) c k' else pure (k', false)
+
+/-- Runs processes until none is ready (64^8 steps per round of `drive`). -/
+partial def loop (k : KState) : IO KState := do
+  let (k', more) ← drive 64 8 64 k
+  if more then loop k' else pure k'
 
 /-- The initial kernel state: every frame free, no process. -/
 def boot (quantum : Nat) : IO KState := do

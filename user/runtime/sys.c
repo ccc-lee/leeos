@@ -119,3 +119,10 @@ const char *leeos_u_read_file(const char *path) {
     sys3(11, fd, 0, 0);
     return buf;
 }
+
+/* Yields n times (a C loop: Lee loops use stack on bare metal,
+   doc/lee-requests.md #16); for tests. */
+uint64_t leeos_u_yield_n(uint64_t n) {
+    for (uint64_t i = 0; i < n; i++) sys3(4, 0, 0, 0);
+    return n;
+}

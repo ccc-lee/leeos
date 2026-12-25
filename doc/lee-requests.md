@@ -20,3 +20,4 @@ repository，目前以 workaround 處理，Lee 改好後再移除。多數屬於
 | 13 | 裸機 runtime（`LEE_NO_THREADS`）一律定義 `LEE_NO_FS`，`IO.FS.readFile` 等回 "no file system"；希望有選項讓它們照常經過 newlib（`fopen`／`_open`…），作業系統提供系統呼叫即可 | `Leeos.User.readFile`（C 輔助函式直接做 leeos 的系統呼叫） |
 | 14 | `s!"…"` 插值裡不能有字串字面值（`{f "x"}` 報 unterminated `{`） | 先 `let` |
 | 15 | `for x in ← e do` 要寫成 `for x in (← e) do` | 加括號 |
+| 16 | **裸機上的尾呼叫**：`--target riscv64-virt`（沒有 `-flto`，加了也一樣）時，`IO` 裡尾端位置的遞迴（`partial def loop … := do … loop k'`、互遞迴）與 `for` 迴圈每一圈都吃堆疊（約 300 位元組；核心的 trap 迴圈約 4 KiB），長時間執行的程式（核心、等輸入的 shell）會把堆疊用完；希望後端把自我尾呼叫編成迴圈，或 `for` 不吃堆疊 | 核心的 trap 迴圈改成一次處理一個 trap 的 `step`，由巢狀有界迴圈 `drive` 驅動（堆疊深度隨 trap 數取對數）；測試用的大量 yield 寫在 C |

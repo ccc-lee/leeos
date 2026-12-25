@@ -1,0 +1,23 @@
+-- 200 000 traps (system calls) through the kernel: its trap loop must not
+-- use stack per trap (it once did, about 4 KiB each, and ran over the page
+-- frames after some 60 000: an idle shell retrying `read` crashed).
+-- before: mkdir -p build/user && tools/build-user.sh user/spin.lee build/user/spin
+-- before: tools/embed.sh build/qemu/traps-progs.S spin=build/user/spin
+-- ffi: build/qemu/traps-progs.S
+-- timeout: 120
+-- expect: spin: 200000 yields
+-- expect: kernel: pid 1 exit 0
+import Leeos.Kernel
+
+open Leeos Leeos.Kernel
+
+def main : IO Unit := do
+  let k0 ← boot 100000
+  match ← spawnLinked k0 0 "spin" ["spin"] with
+  | none => IO.println "spawn failed"
+  | some k =>
+    let k ← loop k
+    for p in k.procs do
+      match p.state with
+      | .zombie c => IO.println s!"kernel: pid {p.pid} exit {c}"
+      | _ => IO.println s!"kernel: pid {p.pid} not finished"

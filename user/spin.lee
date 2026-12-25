@@ -1,0 +1,9 @@
+-- Yields to the kernel many times: each yield is a trap (tests that the
+-- kernel's trap loop runs in bounded stack: qemu/traps.lee).
+import Leeos.User
+
+open Leeos
+
+def main : IO Unit := do
+  let n ← User.yieldN 200000
+  IO.println s!"spin: {n} yields"

@@ -34,6 +34,10 @@ opaque fileSizeRaw (path : String) : IO UInt64
 @[extern_c "leeos_u_read_file"]
 opaque readFileRaw (path : String) : IO String
 
+/-- Yields `n` times (in C), for tests. -/
+@[extern_c "leeos_u_yield_n"]
+opaque yieldN (n : UInt64) : IO UInt64
+
 def err : Nat := 18446744073709551615
 
 /-- Stops the machine (QEMU's test device): 0 passes. -/
