@@ -2,7 +2,7 @@
 
 [English](README.md) | 繁體中文
 
-用 [Lee](https://github.com/ccc2027/lee) 寫成、並在 Lee 裡證明正確的作業系統，目標平台是 RISC-V 64（QEMU `virt`）。
+用 [Lee](https://github.com/ccc-lee/lee) 寫成、並在 Lee 裡證明正確的作業系統，目標平台是 RISC-V 64（QEMU `virt`）。
 
 ## 內容
 

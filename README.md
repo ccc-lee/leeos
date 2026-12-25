@@ -2,7 +2,7 @@
 
 English | [繁體中文](README.tw.md)
 
-An operating system for RISC-V 64 (QEMU `virt`) written in [Lee](https://github.com/ccc2027/lee), and proved correct in Lee.
+An operating system for RISC-V 64 (QEMU `virt`) written in [Lee](https://github.com/ccc-lee/lee), and proved correct in Lee.
 
 ## What it has
 
