@@ -10,6 +10,12 @@ cd "$(dirname "$0")"
 LEE="${LEE:-lee}"
 export LEE
 echo "using $("$LEE" --version)"
+# Lee before 1.4.2 compiles IO tail calls as calls on bare metal: the kernel's
+# trap loop would run out of stack (doc/lee-requests.md #16).
+v=$("$LEE" --version | awk '{print $2}')
+if [ "$(printf '%s\n1.4.2\n' "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" != 1.4.2 ]; then
+  echo "leeos needs lee >= 1.4.2 (found $v)" >&2; exit 1
+fi
 "$LEE" test
 [ "$1" = "--quick" ] && exit 0
 if ! command -v qemu-system-riscv64 > /dev/null || ! command -v riscv64-unknown-elf-gcc > /dev/null; then

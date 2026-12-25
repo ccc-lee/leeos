@@ -17,7 +17,7 @@
 
 ## 執行
 
-需要 `lee`、`riscv64-unknown-elf-gcc`、`qemu-system-riscv64` 與 `xxd`。
+需要 `lee`（1.4.2 以上）、`riscv64-unknown-elf-gcc`、`qemu-system-riscv64` 與 `xxd`。
 
 ```sh
 tools/image.sh      # 建出核心（build/leeos）與磁碟（build/disk.img）

@@ -14,7 +14,7 @@ Lee is not Lean: read `/Users/Shared/ccc/2027/lee/skills/lee/SKILL.md` (or the i
 
 Rules:
 
-- Test with `./test.sh` (`--quick`: only `lee test`) before each commit. `LEE` picks the lee executable (default: `lee` on
+- Test with `./test.sh` (`--quick`: only `lee test`) before each commit. `LEE` picks the lee executable (lee ≥ 1.4.2; default: `lee` on
   PATH, installed with `cargo install --git https://github.com/ccc2027/lee --tag vX.Y.Z lee`); to try the Lee
   repository's newest build, `LEE=/Users/Shared/ccc/2027/lee/target/debug/lee ./test.sh`.
 - Never edit the lee repository: write what Lee should change into `doc/lee-requests.md` and work around it.
