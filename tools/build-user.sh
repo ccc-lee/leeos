@@ -4,10 +4,7 @@
 # the program is linked with user/runtime/ (system calls by ecall, linked at 0x40000000).
 set -e
 here="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -z "$LEE" ]; then
-  LEE=lee
-  [ -x /Users/Shared/ccc/2027/lee/target/debug/lee ] && LEE=/Users/Shared/ccc/2027/lee/target/debug/lee
-fi
+LEE="${LEE:-lee}"
 src=$1; out=$2; shift 2
 ffi=""
 for c in "$@"; do ffi="$ffi --ffi $c"; done

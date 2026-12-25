@@ -3,10 +3,7 @@
 # (tools/Mkfs.lee, built natively once into build/mkfs, writes hex; xxd makes the bytes).
 set -e
 here="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -z "$LEE" ]; then
-  LEE=lee
-  [ -x /Users/Shared/ccc/2027/lee/target/debug/lee ] && LEE=/Users/Shared/ccc/2027/lee/target/debug/lee
-fi
+LEE="${LEE:-lee}"
 exe="$here/build/mkfs"
 if [ ! -x "$exe" ] || [ -n "$(find "$here/tools/Mkfs.lee" "$here/src/Leeos/Fs.lee" -newer "$exe")" ]; then
   mkdir -p "$here/build"
