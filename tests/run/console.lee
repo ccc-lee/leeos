@@ -1,0 +1,25 @@
+-- Leeos.Console: the line discipline (backspace, Ctrl-U, Enter, partial reads).
+-- expect: ready "ls\n" echo "lx\x08 \x08s\n"
+-- expect: partial ready 0 typed 3
+-- expect: ready "ok\n" echo "abc\x08 \x08\x08 \x08\x08 \x08ok\n"
+-- expect: take "ls" rest "\n"
+import Leeos.Console
+
+open Leeos.Console
+
+def str (bs : List Nat) : String := String.mk (bs.map Char.ofNat)
+def keys (s : String) : List Nat := s.toList.map Char.toNat
+
+def main : IO Unit := do
+  -- typed "lx", Backspace, "s", Enter: read gets "ls\n"
+  let (l, echo) := Line.empty.keys (keys "lx" ++ [127] ++ keys "s" ++ [13])
+  IO.println s!"ready {repr (str l.ready)} echo {repr echo}"
+  -- nothing ready until Enter
+  let (l2, _) := Line.empty.keys (keys "cat")
+  IO.println s!"partial ready {l2.ready.length} typed {l2.typed.length}"
+  -- Backspace on an empty line does nothing; Ctrl-U erases the line
+  let (l3, e3) := Line.empty.keys ([8] ++ keys "abc" ++ [21] ++ keys "ok" ++ [10])
+  IO.println s!"ready {repr (str l3.ready)} echo {repr e3}"
+  -- read takes at most n bytes, the rest stays
+  let (got, rest) := l.take 2
+  IO.println s!"take {repr (str got)} rest {repr (str rest.ready)}"

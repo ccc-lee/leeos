@@ -7,11 +7,11 @@
 -- qemu: -global virtio-mmio.force-legacy=false -drive file=build/qemu/shell.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 -- await: $ 
 -- input: ls
--- input: cat readme.txt
+-- input: cat readmx\177e.txt
 -- input: hello
 -- input: cat readme.txt nosuch
 -- input: exit42
--- input: frobnicate
+-- input: frobnicate\025frobnicate
 -- input: halt
 -- expect: leeos: booting
 -- expect: leeos: disk with 6 files

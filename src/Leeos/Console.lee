@@ -1,0 +1,54 @@
+/-! # The console's line discipline
+
+What the kernel does with the keys typed on the console before a process
+reads them: it collects a line, which the typist can edit (backspace,
+Ctrl-U), echoes it, and hands it to `read` only once Enter is pressed.
+Pure: the kernel feeds it the bytes it reads from the UART. -/
+
+namespace Leeos.Console
+
+def bs : Nat := 8      -- Ctrl-H
+def del : Nat := 127   -- what the Backspace key sends
+def kill : Nat := 21   -- Ctrl-U: erase the line
+def cr : Nat := 13
+def lf : Nat := 10
+
+/-- The line being typed (newest byte first) and the finished lines not
+read yet. -/
+structure Line where
+  typed : List Nat
+  ready : List Nat
+  deriving Inhabited
+
+def Line.empty : Line := ⟨[], []⟩
+
+/-- What the screen shows to erase `n` characters. -/
+def erase (n : Nat) : String :=
+  String.join (List.replicate n "\x08 \x08")
+
+/-- Takes key `c`: the new line and the echo. -/
+def Line.key (l : Line) (c : Nat) : Line × String :=
+  if c == cr || c == lf then
+    (⟨[], l.ready ++ (lf :: l.typed).reverse⟩, "\n")
+  else if c == bs || c == del then
+    match l.typed with
+    | [] => (l, "")
+    | _ :: t => (⟨t, l.ready⟩, erase 1)
+  else if c == kill then
+    (⟨[], l.ready⟩, erase l.typed.length)
+  else if c < 32 then (l, "")
+  else (⟨c :: l.typed, l.ready⟩, String.singleton (Char.ofNat c))
+
+/-- Takes keys `cs` in order: the new line and the echo. -/
+def Line.keys (l : Line) : List Nat → Line × String
+  | [] => (l, "")
+  | c :: cs =>
+    let (l1, e1) := l.key c
+    let (l2, e2) := l1.keys cs
+    (l2, e1 ++ e2)
+
+/-- Up to `n` bytes of the finished lines, for `read`. -/
+def Line.take (l : Line) (n : Nat) : List Nat × Line :=
+  (l.ready.take n, ⟨l.typed, l.ready.drop n⟩)
+
+end Leeos.Console

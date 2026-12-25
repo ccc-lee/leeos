@@ -13,3 +13,4 @@ import Leeos.Abi
 import Leeos.User
 import Leeos.Virtio
 import Leeos.Fs
+import Leeos.Console

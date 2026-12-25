@@ -15,6 +15,7 @@ import Leeos.Elf
 import Leeos.Abi
 import Leeos.Fs
 import Leeos.Virtio
+import Leeos.Console
 
 namespace Leeos.Kernel
 
@@ -167,8 +168,10 @@ structure KState where
   /-- Programs linked into the kernel image: name, physical address, size. -/
   progs : List (String × Nat × Nat)
   fs : Option FsState
+  /-- The console's line being typed and the lines not read yet. -/
+  con : Console.Line
 
-instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0, [], none⟩⟩
+instance : Inhabited KState := ⟨⟨⟨Frames.init 0 0, TreeMap.empty⟩, [], 0, 0, 0, 0, 0, [], none, Console.Line.empty⟩⟩
 
 def KState.alive (k : KState) : Nat :=
   (List.range k.procs.length).foldl (fun acc i =>
@@ -441,21 +444,25 @@ def putc (c : Nat) : IO Unit :=
 
 def uartLsr : Nat := 268435461
 
-/-- The bytes typed so far, up to `n` or the end of a line (CR becomes
-LF), echoed. -/
+/-- The keys waiting in the UART, up to `n` or the end of a line: keys
+typed ahead stay in the UART (and unechoed) until a process reads the
+next line. -/
 @[trusted]
-def readConsole : (n : Nat) → IO (List Nat)
+def uartKeys : (n : Nat) → IO (List Nat)
   | 0 => pure []
   | n + 1 => do
     if (← Raw.load8 uartLsr) % 2 == 0 then return []
     let c ← Raw.load8 268435456
-    let c := if c == 13 then 10 else c
-    if c == 10 then
-      IO.print "\n"
-      return [10]
-    else
-      putc c
-      return c :: (← readConsole n)
+    if c == Console.cr || c == Console.lf then return [c]
+    return c :: (← uartKeys n)
+
+/-- Feeds the keys typed so far to the line discipline (echoing them) and
+takes up to `n` bytes of finished lines. -/
+def readConsole (l : Console.Line) (n : Nat) : IO (List Nat × Console.Line) := do
+  if !l.ready.isEmpty then return l.take n
+  let (l', echo) := l.keys (← uartKeys 256)
+  if echo != "" then console echo
+  pure (l'.take n)
 
 /-! ## The trap loop -/
 
@@ -589,7 +596,7 @@ inductive Res where
   /-- Wait: the process sleeps and retries the call when woken. -/
   | block
   /-- Nothing to read yet: the process retries the call after the others had a turn. -/
-  | retry
+  | retry (k : KState)
 
 /-- `sbrk(inc)` for process `i`: maps the new heap pages; the old end of
 the heap, or `err`. -/
@@ -617,8 +624,9 @@ def sysCall (k : KState) (i : Nat) (p : Proc) (num a0 a1 a2 : Nat) : IO Res := d
   else if num == Abi.sbrk then sbrk k i p a0
   else if num == Abi.read then
     if a0 == 0 then
-      let bs ← readConsole (Nat.min a2 1024)
-      if bs.isEmpty then return .retry
+      let (bs, con) ← readConsole k.con (Nat.min a2 1024)
+      let k := { k with con := con }
+      if bs.isEmpty then return .retry k
       let _ ← writeBytes k.mem p.root a1 bs
       return .resume bs.length k
     else
@@ -732,9 +740,9 @@ partial def syscall (k : KState) (p : Proc) : IO KState := do
   | .block =>
     setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
     switchNext (k.setProc k.cur { p with state := .waiting })
-  | .retry =>
+  | .retry k' =>
     setReg p.ctx slotPc ((← getReg p.ctx slotPc) - 4)
-    switchNext k
+    switchNext k'
 
 /-- Kills the current process for a fault. -/
 partial def fault (k : KState) (p : Proc) (cause : Nat) : IO KState := do
@@ -768,7 +776,7 @@ def boot (quantum : Nat) : IO KState := do
   let a ← Machine.framesStart
   let b ← Machine.framesEnd
   let k : KState := ⟨⟨Frames.init (a.toNat / page) (b.toNat / page), TreeMap.empty⟩, [], 0, 1, quantum, 0, 0, (← progs),
-    none⟩
+    none, Console.Line.empty⟩
   mount k
 
 /-- The kernel: boot, mount the disk, run `init` from it (with no

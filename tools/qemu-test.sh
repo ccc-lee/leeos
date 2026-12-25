@@ -3,7 +3,8 @@
 #   tools/qemu-test.sh qemu/X.lee ...
 # A test is a kernel (built by tools/build.sh). Its comment lines say:
 #   -- expect: TEXT   this line must appear in the console output (in order; other lines may come between)
-#   -- input: TEXT    a line typed on the console (all of them, in order)
+#   -- input: TEXT    a line typed on the console (all of them, in order; printf %b escapes such as
+#                     \177 for the Backspace key)
 #   -- await: TEXT    type the input only once TEXT has appeared in the output (a prompt): output
 #                     that waits in a buffer until input comes fails the test
 #   -- qemu: ARGS     extra QEMU arguments (e.g. a disk)
@@ -26,7 +27,7 @@ for f in "$@"; do
   if ! tools/build.sh "$f" "$out/$n" $(sed -n 's/^-- ffi: //p' "$f") > "$out/$n.build.log" 2>&1; then
     echo "FAIL (build)"; tail -10 "$out/$n.build.log"; fail=1; continue
   fi
-  sed -n 's/^-- input: //p' "$f" > "$out/$n.in"
+  sed -n 's/^-- input: //p' "$f" | while IFS= read -r l; do printf '%b\r' "$l"; done > "$out/$n.in"
   sed -n 's/^-- expect: //p' "$f" > "$out/$n.expect"
   args=$(sed -n 's/^-- qemu: //p' "$f" | tr '\n' ' ')
   secs=$(sed -n 's/^-- timeout: //p' "$f"); secs=${secs:-60}
@@ -47,7 +48,8 @@ for f in "$@"; do
   code=$?
   kill $wpid 2> /dev/null; wait $wpid 2> /dev/null
   rm -f "$out/$n.fifo"
-  tr -d '\r' < "$out/$n.out" > "$out/$n.txt"
+  # the console as a terminal shows it: no CRs, backspaces applied
+  tr -d '\r' < "$out/$n.out" | perl -pe '1 while s/[^\x08\n]\x08//' > "$out/$n.txt"
   # every expected line, in order
   if ! awk 'NR == FNR { want[++n] = $0; next } k < n && index($0, want[k + 1]) { k++ } END { exit k == n ? 0 : 1 }' \
       "$out/$n.expect" "$out/$n.txt"; then
