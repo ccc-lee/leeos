@@ -4,6 +4,8 @@
 # A test is a kernel (built by tools/build.sh). Its comment lines say:
 #   -- expect: TEXT   this line must appear in the console output (in order; other lines may come between)
 #   -- input: TEXT    a line typed on the console (all of them, in order)
+#   -- await: TEXT    type the input only once TEXT has appeared in the output (a prompt): output
+#                     that waits in a buffer until input comes fails the test
 #   -- qemu: ARGS     extra QEMU arguments (e.g. a disk)
 #   -- before: CMD    a shell command run first (from the repository root, e.g. to build a disk image)
 #   -- timeout: SECS  (default 60)
@@ -33,7 +35,13 @@ for f in "$@"; do
   timeout "$secs" qemu-system-riscv64 -machine virt -bios none -m 512M \
     -nographic -serial mon:stdio $args -kernel "$out/$n" < "$out/$n.fifo" > "$out/$n.out" 2>&1 &
   qpid=$!
-  { cat "$out/$n.in"; exec sleep "$secs"; } > "$out/$n.fifo" &
+  await=$(sed -n 's/^-- await: //p' "$f")
+  {
+    if [ -n "$await" ]; then
+      while ! grep -qF -- "$await" "$out/$n.out" 2> /dev/null; do sleep 0.2; done
+    fi
+    cat "$out/$n.in"; exec sleep "$secs"
+  } > "$out/$n.fifo" &
   wpid=$!
   wait $qpid
   code=$?

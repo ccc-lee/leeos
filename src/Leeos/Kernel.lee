@@ -429,9 +429,15 @@ def copyToUser (m : Mem) (root : Nat) : (fuel va src n : Nat) → IO Bool
 /-! ## The console -/
 
 @[trusted]
-def putc (c : Nat) : IO Unit := do
-  let s := String.singleton (Char.ofNat (c % 256))
+/-- Prints `s` on the console now: a process's output (a prompt without a
+newline, say) must not wait in the kernel's buffer. -/
+def console (s : String) : IO Unit := do
   IO.print s
+  let _ ← Machine.flush
+  pure ()
+
+def putc (c : Nat) : IO Unit :=
+  console (String.singleton (Char.ofNat (c % 256)))
 
 def uartLsr : Nat := 268435461
 
@@ -606,7 +612,7 @@ def sysCall (k : KState) (i : Nat) (p : Proc) (num a0 a1 a2 : Nat) : IO Res := d
     match ← userBytes k.mem p.root a1 a2 with
     | none => return .resume Abi.err k
     | some bs =>
-      IO.print (bytesString bs)
+      console (bytesString bs)
       return .resume a2 k
   else if num == Abi.sbrk then sbrk k i p a0
   else if num == Abi.read then

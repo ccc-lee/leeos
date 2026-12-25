@@ -5,6 +5,7 @@
 -- before: mkdir -p build/user && for p in sh hello cat ls exit42; do tools/build-user.sh user/$p.lee build/user/$p || exit 1; done
 -- before: tools/mkfs.sh build/qemu/shell.img sh=build/user/sh hello=build/user/hello cat=build/user/cat ls=build/user/ls exit42=build/user/exit42 readme.txt=user/readme.txt
 -- qemu: -global virtio-mmio.force-legacy=false -drive file=build/qemu/shell.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+-- await: $ 
 -- input: ls
 -- input: cat readme.txt
 -- input: hello

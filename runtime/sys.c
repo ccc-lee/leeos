@@ -6,6 +6,7 @@
    Policy lives in Lee; this file is mechanism. */
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/stat.h>
 
 #define UART ((volatile uint8_t *)0x10000000)
@@ -81,6 +82,12 @@ uint64_t leeos_sstatus(void) {
     uint64_t x;
     __asm__ volatile("csrr %0, sstatus" : "=r"(x));
     return x;
+}
+
+/* Flushes the kernel's standard output (Machine.flush). */
+uint64_t leeos_flush(void) {
+    fflush(stdout);
+    return 0;
 }
 
 /* A memory fence (device rings). */

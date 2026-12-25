@@ -24,6 +24,11 @@ opaque framesStart : IO UInt64
 @[extern_c "leeos_frames_end"]
 opaque framesEnd : IO UInt64
 
+/-- Sends what the kernel has printed to the console now (Lee's runtime
+buffers standard output and flushes it only at `IO.println`). -/
+@[extern_c "leeos_flush"]
+opaque flush : IO UInt64
+
 /-- `fence rw, rw`. -/
 @[extern_c "leeos_fence"]
 opaque fence : IO UInt64
