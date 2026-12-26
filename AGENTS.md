@@ -6,7 +6,7 @@ Lee is not Lean: read `/Users/Shared/ccc/2027/lee/skills/lee/SKILL.md` (or the i
 
 - `src/Leeos/` pure kernel parts and proofs (`Spec` ⓪, `Refine`, `Sched`, `Syscall`, …); `src/Leeos.lee` imports them all.
 - `kernel/Main.lee` the bootable kernel; `runtime/` its mechanism (M-mode firmware, S-mode trap entry and context
-  switch in assembly, newlib system calls, link script); `tools/build.sh` builds a kernel: `lee build --target
+  switch in assembly, the system calls Lee's C library needs, link script); `tools/build.sh` builds a kernel: `lee build --target
   riscv64-virt` with `LEE_TARGET_CC=tools/cc.sh`, which swaps Lee's `runtime/virt` for leeos's `runtime/`.
 - `qemu/` kernel tests booted on QEMU (`tools/qemu-test.sh`; not under `tests/`, which `lee test` runs on the host).
 - `user/` user programs in Lee and their runtime.
@@ -14,7 +14,7 @@ Lee is not Lean: read `/Users/Shared/ccc/2027/lee/skills/lee/SKILL.md` (or the i
 
 Rules:
 
-- Test with `./test.sh` (`--quick`: only `lee test`) before each commit. `LEE` picks the lee executable (lee ≥ 1.4.2; default: `lee` on
+- Test with `./test.sh` (`--quick`: only `lee test`) before each commit. `LEE` picks the lee executable (lee ≥ 2.18; default: `lee` on
   PATH, installed with `cargo install --git https://github.com/ccc-lee/lee --tag vX.Y.Z lee`); to try the Lee
   repository's newest build, `LEE=/Users/Shared/ccc/2027/lee/target/debug/lee ./test.sh`.
 - Never edit the lee repository: write what Lee should change into `doc/lee-requests.md` and work around it.

@@ -1,5 +1,5 @@
 /* leeos's C runtime for the kernel on QEMU `virt` (supervisor mode, paging
-   off): the system calls newlib needs (output to the 16550 UART, a heap
+   off): the system calls Lee's C library needs (output to the 16550 UART, a heap
    between the kernel image and the page frames, exit through the test
    device: pass 0x5555, fail 0x3333 | code << 16), and the few machine
    operations the Lee kernel calls through `@[extern_c]` (CSRs, fences).
@@ -7,7 +7,6 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <sys/stat.h>
 
 #define UART ((volatile uint8_t *)0x10000000)
 #define UART_LSR ((volatile uint8_t *)0x10000005)
@@ -56,15 +55,6 @@ void _exit(int code) {
     }
 }
 
-int _read(int fd, char *buf, int n) { (void)fd; (void)buf; (void)n; return 0; }
-int _close(int fd) { (void)fd; return -1; }
-int _lseek(int fd, int off, int whence) { (void)fd; (void)off; (void)whence; return 0; }
-int _fstat(int fd, struct stat *st) { (void)fd; st->st_mode = S_IFCHR; return 0; }
-int _isatty(int fd) { (void)fd; return 1; }
-int _kill(int pid, int sig) { (void)pid; (void)sig; errno = EINVAL; return -1; }
-int _getpid(void) { return 1; }
-int _open(const char *p, int f, int m) { (void)p; (void)f; (void)m; return -1; }
-int _gettimeofday(void *tv, void *tz) { (void)tv; (void)tz; return -1; }
 
 /* ---- machine operations for the Lee kernel (`Leeos.Machine`) ---- */
 

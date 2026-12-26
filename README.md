@@ -18,7 +18,7 @@ An operating system for RISC-V 64 (QEMU `virt`) written in [Lee](https://github.
 
 ## Running it
 
-Needs `lee` (1.4.2 or later), `riscv64-unknown-elf-gcc`, `qemu-system-riscv64` and `xxd`.
+Needs `lee` (2.18 or later), `riscv64-unknown-elf-gcc`, `qemu-system-riscv64` and `xxd`.
 
 ```sh
 tools/image.sh      # build the kernel (build/leeos) and its disk (build/disk.img)

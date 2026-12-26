@@ -15,4 +15,5 @@ for a in "$@"; do
   set -- "$@" "$a"
   shift
 done
-exec "${LEEOS_GCC:-riscv64-unknown-elf-gcc}" "$@"
+# Lee's libc has no input: getchar and fgetc go to user/runtime/sys.c (read)
+exec "${LEEOS_GCC:-riscv64-unknown-elf-gcc}" -Wl,--wrap=getchar -Wl,--wrap=fgetc "$@"

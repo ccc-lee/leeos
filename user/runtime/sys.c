@@ -1,9 +1,8 @@
-/* The system calls newlib needs, for a leeos user program: each one is an
+/* The system calls Lee's C library needs (_write, _sbrk, _exit), for a leeos user program: each one is an
    `ecall` to the kernel (a7 = number, a0-a2 = arguments, result in a0;
    see src/Leeos/Abi.lee). */
 #include <errno.h>
 #include <stdint.h>
-#include <sys/stat.h>
 
 static long sys3(long n, long a, long b, long c) {
     register long a7 __asm__("a7") = n;
@@ -35,43 +34,15 @@ void _exit(int code) {
 int _getpid(void) { return (int)sys3(3, 0, 0, 0); }
 
 #include <string.h>
-int _open(const char *p, int f, int m) {
-    (void)f; (void)m;
-    long r = sys3(10, (long)p, (long)strlen(p), 0);
-    if (r == -1) {
-        errno = ENOENT;
-        return -1;
-    }
-    return (int)r;
+
+/* Lee's C library for riscv64-virt has no input (its getchar returns EOF:
+   doc/lee-requests.md #17); tools/ucc.sh links with --wrap=getchar and
+   --wrap=fgetc so that Lee's IO.getLine reads the console through read. */
+int __wrap_getchar(void) {
+    char c;
+    return _read(0, &c, 1) == 1 ? (unsigned char)c : -1;
 }
-int _close(int fd) { return fd < 3 ? 0 : (int)sys3(11, fd, 0, 0); }
-int _lseek(int fd, int off, int whence) { (void)fd; (void)off; (void)whence; return 0; }
-int _fstat(int fd, struct stat *st) {
-    memset(st, 0, sizeof *st);
-    if (fd < 3) {
-        st->st_mode = S_IFCHR;
-        return 0;
-    }
-    long n = sys3(12, fd, 0, 0);
-    if (n == -1) {
-        errno = EBADF;
-        return -1;
-    }
-    st->st_mode = S_IFREG;
-    st->st_size = n;
-    return 0;
-}
-int _stat(const char *p, struct stat *st) {
-    int fd = _open(p, 0, 0);
-    if (fd < 0) return -1;
-    int r = _fstat(fd, st);
-    _close(fd);
-    return r;
-}
-int stat(const char *p, struct stat *st) { return _stat(p, st); }
-int _isatty(int fd) { return fd < 3; }
-int _kill(int pid, int sig) { (void)pid; (void)sig; errno = EINVAL; return -1; }
-int _gettimeofday(void *tv, void *tz) { (void)tv; (void)tz; return -1; }
+int __wrap_fgetc(void *f) { (void)f; return __wrap_getchar(); }
 
 /* ---- leeos system calls for Lee programs (`Leeos.User`) ---- */
 uint64_t leeos_u_syscall(uint64_t n, uint64_t a, uint64_t b, uint64_t c) {

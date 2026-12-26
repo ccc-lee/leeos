@@ -21,3 +21,4 @@ repository，目前以 workaround 處理，Lee 改好後再移除。多數屬於
 | 14 | `s!"…"` 插值裡不能有字串字面值（`{f "x"}` 報 unterminated `{`） | 先 `let` |
 | 15 | `for x in ← e do` 要寫成 `for x in (← e) do` | 加括號 |
 | 16 | **裸機上的尾呼叫**：`--target riscv64-virt`（沒有 `-flto`，加了也一樣）時，`IO` 裡尾端位置的遞迴（`partial def loop … := do … loop k'`、互遞迴）與 `for` 迴圈每一圈都吃堆疊（約 300 位元組；核心的 trap 迴圈約 4 KiB），長時間執行的程式（核心、等輸入的 shell）會把堆疊用完；希望後端把自我尾呼叫編成迴圈，或 `for` 不吃堆疊。✅ **v1.4.2 解決**（v1.4.1 修好尾遞迴與 `for`，v1.4.2 修好 bind 之後的 `else if`）：舊的遞迴 trap 迴圈在 1.4.2 通過 200 000 次 trap 測試。leeos 現在要求 lee ≥ 1.4.2（`test.sh` 會檢查） | 不再需要：核心的 trap 迴圈又是單純的遞迴（`qemu/traps.lee` 跑 20 萬次 trap 檢查堆疊不長）；測試用的大量 yield 寫在 C |
+| 17 | **v2.18 freestanding libc 沒有輸入**：`runtime/virt/libc.c` 的 `getchar`／`fgetc`／`fread` 一律回傳 EOF，`IO.getLine` 因此讀不到東西；希望輸入跟輸出一樣經過 `sys.c` 的掛勾（例如 `int _read(int fd, char *buf, int n)`，預設回傳 0），作業系統的使用者 runtime 就能自己提供 | `tools/ucc.sh` 用 `-Wl,--wrap=getchar -Wl,--wrap=fgetc` 連結，`user/runtime/sys.c` 的 `__wrap_getchar` 走 leeos 的 `read` 系統呼叫 |

@@ -36,8 +36,8 @@ leeos/
 ├── src/Leeos/Machine.lee   核心需要的機器操作（`@[extern_c]`，C 與組合語言）
 ├── src/Leeos/User.lee      使用者程式用的系統呼叫
 ├── kernel/Main.lee         核心（`Leeos.Kernel.main "sh"`；lee build --target riscv64-virt，經 tools/cc.sh 換成 leeos 的 runtime）
-├── runtime/                核心的機制：M 模式開機韌體、S 模式 trap 入口與 context 切換（組合語言）、newlib 系統呼叫
-├── user/                   使用者程式（Lee）與使用者 runtime（以 ecall 實作 newlib 的系統呼叫）
+├── runtime/                核心的機制：M 模式開機韌體、S 模式 trap 入口與 context 切換（組合語言）、Lee C 函式庫要的系統呼叫
+├── user/                   使用者程式（Lee）與使用者 runtime（以 ecall 實作 Lee C 函式庫要的系統呼叫）
 ├── tools/                  建置腳本、mkfs（Lee 寫的主機程式）
 ├── tests/                  lee test 的測試（accept：證明；run：主機上執行的純函式測試）
 ├── qemu/                   在 QEMU 上開機、比對輸出的測試
