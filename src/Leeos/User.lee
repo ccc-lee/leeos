@@ -28,12 +28,6 @@ opaque direntRaw (i : UInt64) : IO UInt64
 @[extern_c "leeos_u_dirent_char"]
 opaque direntChar (k : UInt64) : IO UInt64
 
-@[extern_c "leeos_u_file_size"]
-opaque fileSizeRaw (path : String) : IO UInt64
-
-@[extern_c "leeos_u_read_file"]
-opaque readFileRaw (path : String) : IO String
-
 /-- Yields `n` times (in C), for tests. -/
 @[extern_c "leeos_u_yield_n"]
 opaque yieldN (n : UInt64) : IO UInt64
@@ -74,7 +68,8 @@ def files : IO (List (String × Nat)) := listFrom 0
 
 /-- The contents of a file on the disk (text). -/
 def readFile (path : String) : IO (Option String) := do
-  if (← fileSizeRaw path).toNat == err then return none
-  return some (← readFileRaw path)
+  match ← IO.FS.readFile path with
+  | .ok s => return some s
+  | .error _ => return none
 
 end Leeos.User

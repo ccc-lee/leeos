@@ -13,7 +13,15 @@ static long sys3(long n, long a, long b, long c) {
     return a0;
 }
 
-int _write(int fd, const char *buf, int n) { return (int)sys3(5, fd, (long)buf, n); }
+/* fds 0-2 are the console; others are files opened with _open, read-only
+   until the kernel writes files (roadmap v0.10). */
+int _write(int fd, const char *buf, int n) {
+    if (fd > 2) {
+        errno = EBADF;
+        return -1;
+    }
+    return (int)sys3(5, fd, (long)buf, n);
+}
 int _read(int fd, char *buf, int n) { return (int)sys3(7, fd, (long)buf, n); }
 
 void *_sbrk(intptr_t inc) {
@@ -35,6 +43,29 @@ int _getpid(void) { return (int)sys3(3, 0, 0, 0); }
 
 #include <string.h>
 
+/* Files, for Lee's C library (fopen, fclose, fseek), so that IO.FS.readFile
+   and the like reach the kernel (tools/ucc.sh builds with
+   -DLEE_STDIO_FILES). Flags as newlib: O_ACCMODE 3, O_RDONLY 0. */
+int _open(const char *path, int flags, int mode) {
+    (void)mode;
+    if ((flags & 3) != 0) {
+        errno = EACCES;
+        return -1;
+    }
+    long r = sys3(10, (long)path, (long)strlen(path), 0);
+    if (r == -1) {
+        errno = ENOENT;
+        return -1;
+    }
+    return (int)r;
+}
+int _close(int fd) { return fd < 3 ? 0 : (int)sys3(11, fd, 0, 0); }
+long _lseek(int fd, long off, int whence) {
+    (void)fd; (void)off; (void)whence;
+    errno = EINVAL;
+    return -1;
+}
+
 
 /* ---- leeos system calls for Lee programs (`Leeos.User`) ---- */
 uint64_t leeos_u_syscall(uint64_t n, uint64_t a, uint64_t b, uint64_t c) {
@@ -52,36 +83,6 @@ uint64_t leeos_u_wait_code(void) { return wait_code; }
 static char dirent_name[64];
 uint64_t leeos_u_dirent(uint64_t i) { return (uint64_t)sys3(13, (long)i, (long)dirent_name, sizeof dirent_name); }
 uint64_t leeos_u_dirent_char(uint64_t k) { return k < sizeof dirent_name ? (uint8_t)dirent_name[k] : 0; }
-
-/* Whole files for Lee programs (Lee's bare-metal runtime has no file
-   system: doc/lee-requests.md #13). Size, or 2^64 - 1 if there is no such
-   file; the contents as a C string (NUL bytes end it early). */
-#include <stdlib.h>
-uint64_t leeos_u_file_size(const char *path) {
-    long fd = sys3(10, (long)path, (long)strlen(path), 0);
-    if (fd == -1) return ~0ULL;
-    long n = sys3(12, fd, 0, 0);
-    sys3(11, fd, 0, 0);
-    return (uint64_t)n;
-}
-const char *leeos_u_read_file(const char *path) {
-    static char *buf;
-    free(buf);
-    buf = 0;
-    long fd = sys3(10, (long)path, (long)strlen(path), 0);
-    if (fd == -1) return "";
-    long n = sys3(12, fd, 0, 0);
-    buf = malloc(n + 1);
-    long got = 0;
-    while (got < n) {
-        long r = sys3(7, fd, (long)(buf + got), n - got);
-        if (r <= 0 || r == -1) break;
-        got += r;
-    }
-    buf[got] = 0;
-    sys3(11, fd, 0, 0);
-    return buf;
-}
 
 /* Yields n times (a C loop: Lee loops use stack on bare metal,
    doc/lee-requests.md #16); for tests. */

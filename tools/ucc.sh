@@ -15,4 +15,6 @@ for a in "$@"; do
   set -- "$@" "$a"
   shift
 done
-exec "${LEEOS_GCC:-riscv64-unknown-elf-gcc}" "$@"
+# -DLEE_STDIO_FILES: Lee's IO.FS.readFile and the like go through stdio to
+# user/runtime/sys.c's _open/_read/_close (doc/lee-requests.md #13)
+exec "${LEEOS_GCC:-riscv64-unknown-elf-gcc}" -DLEE_STDIO_FILES "$@"

@@ -58,6 +58,10 @@ void _exit(int code) {
 /* Lee's libc reads standard input through _read: the kernel reads the
    console itself (Raw), so stdin is at its end. */
 int _read(int fd, char *buf, int n) { (void)fd; (void)buf; (void)n; return 0; }
+/* No files for the kernel's own stdio (it reads the disk itself). */
+int _open(const char *path, int flags, int mode) { (void)path; (void)flags; (void)mode; errno = ENOENT; return -1; }
+int _close(int fd) { (void)fd; return -1; }
+long _lseek(int fd, long off, int whence) { (void)fd; (void)off; (void)whence; errno = EINVAL; return -1; }
 
 
 /* ---- machine operations for the Lee kernel (`Leeos.Machine`) ---- */
