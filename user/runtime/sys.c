@@ -1,4 +1,4 @@
-/* The system calls Lee's C library needs (_write, _sbrk, _exit), for a leeos user program: each one is an
+/* The system calls Lee's C library needs (_write, _read, _sbrk, _exit), for a leeos user program: each one is an
    `ecall` to the kernel (a7 = number, a0-a2 = arguments, result in a0;
    see src/Leeos/Abi.lee). */
 #include <errno.h>
@@ -35,14 +35,6 @@ int _getpid(void) { return (int)sys3(3, 0, 0, 0); }
 
 #include <string.h>
 
-/* Lee's C library for riscv64-virt has no input (its getchar returns EOF:
-   doc/lee-requests.md #17); tools/ucc.sh links with --wrap=getchar and
-   --wrap=fgetc so that Lee's IO.getLine reads the console through read. */
-int __wrap_getchar(void) {
-    char c;
-    return _read(0, &c, 1) == 1 ? (unsigned char)c : -1;
-}
-int __wrap_fgetc(void *f) { (void)f; return __wrap_getchar(); }
 
 /* ---- leeos system calls for Lee programs (`Leeos.User`) ---- */
 uint64_t leeos_u_syscall(uint64_t n, uint64_t a, uint64_t b, uint64_t c) {

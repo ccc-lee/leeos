@@ -55,6 +55,10 @@ void _exit(int code) {
     }
 }
 
+/* Lee's libc reads standard input through _read: the kernel reads the
+   console itself (Raw), so stdin is at its end. */
+int _read(int fd, char *buf, int n) { (void)fd; (void)buf; (void)n; return 0; }
+
 
 /* ---- machine operations for the Lee kernel (`Leeos.Machine`) ---- */
 
