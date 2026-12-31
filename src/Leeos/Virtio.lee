@@ -81,11 +81,11 @@ structure Blk where
   deriving Inhabited
 
 @[trusted]
-def reg (base off : Nat) : IO Nat := do pure (← Machine.load32 (UInt64.ofNat (base + off))).toNat
+def reg (base off : Nat) : IO Nat := Raw.load32 (base + off)
 
 @[trusted]
 def setReg (base off v : Nat) : IO Unit := do
-  let _ ← Machine.store32 (UInt64.ofNat (base + off)) (UInt64.ofNat v)
+  Raw.store32 (base + off) v
   pure ()
 
 /-- The virtio-mmio slots of QEMU `virt`: 0x10001000, … 0x10008000. -/
@@ -131,7 +131,7 @@ def init (base ring : Nat) : IO (Option Blk) := do
 def poll (ring seen : Nat) : Nat → IO Bool
   | 0 => pure false
   | n + 1 => do
-    if (← Machine.load16 (UInt64.ofNat (ring + offUsed + 2))).toNat != seen % 65536 then pure true
+    if (← Raw.load16 (ring + offUsed + 2)) != seen % 65536 then pure true
     else poll ring seen n
 
 /-- Reads (or writes) `n` bytes (a multiple of 512) at `sector` into
@@ -148,9 +148,9 @@ def Blk.rw (b : Blk) (write : Bool) (sector buf n : Nat) : IO (Option Blk) := do
     Raw.store64 (b.ring + 16 * i + 8) w1
   -- avail.ring[idx % qsize] := 0, then idx + 1
   let idx := b.used
-  let _ ← Machine.store16 (UInt64.ofNat (b.ring + offAvail + 4 + 2 * (idx % qsize))) 0
+  Raw.store16 (b.ring + offAvail + 4 + 2 * (idx % qsize)) 0
   let _ ← Machine.fence
-  let _ ← Machine.store16 (UInt64.ofNat (b.ring + offAvail + 2)) (UInt64.ofNat ((idx + 1) % 65536))
+  Raw.store16 (b.ring + offAvail + 2) ((idx + 1) % 65536)
   let _ ← Machine.fence
   setReg b.base rQueueNotify 0
   let done ← poll b.ring idx 100000000
